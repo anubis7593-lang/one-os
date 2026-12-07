@@ -289,3 +289,35 @@ def test_budget_extension_capped_and_respects_global_reserve(env, tmp_path):
     r, steps = run_status(env["rid"])
     assert r["status"] == "stopped_budget"
     assert "不能再追加" in r["error"]
+
+
+def test_new_site_is_deployed_and_url_returned(env):
+    env["plan"]["target"] = "new"
+    seen = {}
+    def fake_exec(drid, resume, auth):
+        seen["auth"] = auth
+        with db.db() as c:
+            c.execute("UPDATE deploy_runs SET status='success', evidence_json=? WHERE id=?",
+                      (json.dumps({"prod_url": "http://127.0.0.1:18123/"}), drid))
+    env["mp"].setattr(deploy, "execute_run", fake_exec)
+    env["mp"].setattr(deploy, "public_url_from_local", lambda u: u.replace("http://127.0.0.1:18123/", "https://example.test/p/"))
+    def site(ws):
+        (ws / "index.html").write_text("<h1>hi</h1>")
+    fake_codex(env, [site])
+    engine.run(env["rid"])
+    with db.db() as c:
+        r = c.execute("SELECT status, deliver_url FROM dispatch_runs WHERE id=?", (env["rid"],)).fetchone()
+        t = c.execute("SELECT kind FROM deploy_targets").fetchone()
+    assert r["status"] == "done" and r["deliver_url"] == "https://example.test/p/"
+    assert t["kind"] == "static" and seen["auth"].startswith("engine:")
+
+
+def test_new_project_without_entry_is_delivered_as_files(env):
+    env["plan"]["target"] = "new"
+    def doc(ws):
+        (ws / "report.md").write_text("# 报告")
+    fake_codex(env, [doc])
+    engine.run(env["rid"])
+    with db.db() as c:
+        r = c.execute("SELECT status, deliver_url, error FROM dispatch_runs WHERE id=?", (env["rid"],)).fetchone()
+    assert r["status"] == "done" and r["deliver_url"] == "" and "没有可部署的入口" in r["error"]

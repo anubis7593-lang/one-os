@@ -597,10 +597,65 @@ def deliver(job, p, summary, ev):
         job.step("交付", result)
         _finish(job, "done", "", "")
     else:
-        result = "成品已完成：%s" % job.ws
+        url, detail = deploy_new(job, p)
+        if url:
+            result = "成品已完成并上线：%s" % url
+        else:
+            result = "成品已完成（%s），未上线：%s" % (job.ws, detail)
         _set_task(job, "done", result)
-        job.step("交付", result)
-        _finish(job, "done", "", "")
+        job.step("交付", result, 0, "ok" if url else "error")
+        _finish(job, "done", "" if url else detail, url or "")
+
+
+DEPLOY_EXCLUDE = (".git", "__pycache__", ".venv", ".pytest_cache", ".deploys", "node_modules")
+
+
+def _deployable(ws):
+    """(kind, reason): python app if it has an entry point that serves
+    PORT, static site if it has index.html, else not deployable."""
+    if any((ws / n).is_file() for n in ("app.py", "main.py", "server.py")):
+        return "python", ""
+    if (ws / "index.html").is_file():
+        return "static", ""
+    return None, "没有可部署的入口（index.html 或 app.py/main.py/server.py），交付物是文件"
+
+
+def deploy_new(job, p):
+    """Put a finished new project online through the deploy center
+    (staging, health check, backup/rollback are the deploy pipeline's).
+    Standing owner authorization covers new-project deploys: each one is
+    its own site on its own port and cannot touch ONE-OS itself.
+    Returns (public_url or '', detail)."""
+    import io
+    import zipfile
+    from . import deploy
+    kind, why = _deployable(job.ws)
+    if not kind:
+        return "", why
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in sorted(job.ws.rglob("*")):
+            rel = f.relative_to(job.ws)
+            if f.is_file() and not (set(rel.parts) & set(DEPLOY_EXCLUDE)) and rel.name not in (".gitignore", ".ignore"):
+                zf.write(f, str(rel))
+    raw = buf.getvalue()
+    if len(raw) > 2 * 1024 * 1024:
+        return "", "交付包 %d 字节超过 2 MiB 上限" % len(raw)
+    try:
+        with db() as c:
+            aid = c.execute("INSERT INTO assets(project_id,name,content,size) VALUES (?,?,?,?)",
+                            (job.pid, "engine-%d.zip" % job.run_id, raw, len(raw))).lastrowid
+            name = (p.get("title") or "project-%d" % job.pid)[:40]
+            tid, slug, port, _ = deploy.create_target(c, job.pid, kind, name, aid)
+            drid, version = deploy.insert_run(c, tid, "engine:owner-standing-authorization")
+        deploy.execute_run(drid, 0, "engine:owner-standing-authorization")
+        st, url, detail = job.d.poll_deploy(drid, timeout_s=300)
+    except Exception as e:
+        return "", "部署失败：%s" % e
+    job.step("部署", "%s %s %s" % (st, url, detail))
+    if st == "success" and url:
+        return url, ""
+    return "", "部署未成功（%s）：%s" % (st, detail)
 
 
 # ---------------------------------------------------------------- main loop
