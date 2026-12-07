@@ -190,6 +190,52 @@ def classify(text):
             "reason": "无领域词，走中央总机", "template": None}
 
 
+INTENT_MODEL = "openai/gpt-5-mini"
+INTENT_PROMPT = """你是 ONE-OS（一个 AI 公司系统）的总机。判断老板这条消息的意图，只输出一个 JSON 对象：
+{{"kind": "work" | "status" | "qa"}}
+- work：要求系统去做事（开发功能、修 bug、做网站/程序/文档/内容、改配置等），哪怕正文里带问号、版本号或“显示/统计/预算”之类的词。
+- status：询问系统自身的状态（预算还剩多少、任务进度、哪些在运行、部署情况等），不要求做新事情。
+- qa：一般性提问或闲聊，不需要系统去做事，也不是查系统状态。
+
+消息：
+<<<
+{text}
+>>>"""
+
+
+def classify_smart(text, project_id=None):
+    """Intent by a small model call; the keyword classifier is the
+    fallback (AI disabled, call failed, unparseable reply) and still
+    supplies domain/position for qa routing. The keyword rules alone kept
+    misfiling work orders (version markers like '？v47', words like
+    '显示'/'统计'); every keyword patch just moved the error."""
+    kw = classify(text)
+    t = (text or "").strip()
+    if not t:
+        return kw
+    try:
+        from . import gateway
+        if not gateway.enabled():
+            return kw
+        reply, _total = gateway.ask(INTENT_PROMPT.format(text=t[:4000]), model=INTENT_MODEL,
+                                    project_id=project_id, role="chat", max_tokens=400)
+        import json as _json
+        m = re.search(r"\{[^{}]*\}", reply or "")
+        kind = _json.loads(m.group(0)).get("kind") if m else None
+    except Exception:
+        return kw
+    if kind not in ("work", "status", "qa") or kind == kw["kind"]:
+        return kw
+    out = dict(kw)
+    out["kind"] = kind
+    out["reason"] = "模型判断为 %s（关键词规则判 %s）" % (kind, kw["kind"])
+    if kind == "status":
+        out.update(domain="switchboard", position="中央总机")
+    if kind == "qa" and not out.get("domain"):
+        out.update(domain="switchboard", position="中央总机")
+    return out
+
+
 def _first_hit(text, words):
     for w in words:
         if w in text:

@@ -517,7 +517,7 @@ def chat_send(p:int,b:ChatSend):
             c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','已停止 run #%d：正在执行的调用会在约 1 秒内被终止，不再继续花费。需要全局停止所有工作，请用紧急停止。'%rid,'中央总机'))
             event(c,p,'聊天叫停：run #%d 已取消'%rid)
             return {'ok':True,'kind':'stop','sender':'中央总机','tokens':0,'run_id':rid}
-        r=chat_router.classify(body)
+        r=chat_router.classify_smart(body,project_id=p)
         if r['kind']=='status':
             ans=chat_router.status_answer(c,p,body)
             c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant',ans,'中央总机 · 账本'))
