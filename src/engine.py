@@ -836,6 +836,12 @@ def run(run_id):
                 stage = "review" if job.state.get("verified_round") == rnd else "verify"
                 sigs = lessons.record(job.run_id, stage, problems)
                 again = lessons.repeated(job.state.get("sigs"), sigs)
+                # Free-text review complaints about the same defect are worded
+                # differently every round (b4: 4 review fails, never matched).
+                # Two failed rounds in a row at the same stage count as a repeat.
+                if not again and job.state.get("last_fail_stage") == stage:
+                    again = ["%s-twice" % stage]
+                job.state["last_fail_stage"] = stage
                 job.state["sigs"] = sorted(set(job.state.get("sigs") or []) | set(sigs))
                 if again:
                     # Same problem a second time: the method did not work.

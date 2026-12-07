@@ -368,3 +368,22 @@ def test_self_workspace_has_agents_map_outside_the_diff(env):
     task_dir = next(env["droot"].glob("*/task-*"))
     assert (task_dir / "ws" / "AGENTS.md").is_file()
     assert "AGENTS.md" not in (task_dir / "candidate.patch").read_text()
+
+
+def test_differently_worded_review_fails_still_escalate(env):
+    env["plan"]["size"] = "small"
+    env["review"].extend([{"verdict": "fail", "problems": ["排序用了 Big5 字节序"]},
+                          {"verdict": "fail", "problems": ["并列时没有按 Unicode 码点排序"]}])
+    models = []
+    from src import codex_client
+    def rwb(project_id, prompt, workdir, **kw):
+        models.append(kw.get("model"))
+        if len(models) == 1:
+            impl(Path(workdir)); add_test(Path(workdir))
+        return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 100
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    assert models[:2] == ["openai/gpt-5.6-luna"] * 2 and models[2] == "openai/gpt-6.2-sol"
+    assert any(s["step"] == "换方法" for s in steps)
