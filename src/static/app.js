@@ -13,9 +13,62 @@ async function api(path,body,method){const opts={headers:{'X-One-Token':token,'C
 function toast(t){$('toast').textContent=t;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',4000)}
 function progress(n,total){const x=make('div',undefined,'bar'),i=make('i');i.style.width=(total?Math.round(n/total*100):0)+'%';return add(x,i)}
 function modal(title,fields,submit){$('dialogtitle').textContent=title;$('fields').replaceChildren();$('formerror').textContent='';for(const f of fields){const l=make('label'),el=make(f.options?'select':f.long?'textarea':'input');el.name=f.name;el.required=f.required!==false;if(f.options){for(const [v,t] of f.options){const o=make('option',t);o.value=v;el.append(o)}}else{if(el.tagName==='INPUT')el.type=f.type||'text';el.value=f.value||'';el.maxLength=f.max||12000}add(l,make('span',f.label),el);$('fields').append(l)}$('form').onsubmit=async e=>{e.preventDefault();const b=$('form').querySelector('button[type=submit]');b.disabled=true;try{await submit(Object.fromEntries(new FormData(e.currentTarget)));$('dialog').close();await load()}catch(err){$('formerror').textContent=err.message}finally{b.disabled=false}};$('dialog').showModal()}
-async function load(){const ticket=++sequence;try{const [o]=await Promise.all([api('/overview'),refreshEmergencyStop()]);if(ticket!==sequence)return;overview=o;costsData=await api('/stats/costs').catch(()=>null);modelsList=await api('/models').catch(()=>null);if(!o.projects.some(p=>p.id===selected))selected=o.projects[0]?.id??null;const p=selected,d=p?await api('/projects/'+p):null;if(ticket!==sequence)return;detail=d;n8nStatus=await api('/n8n/status').catch(()=>null);codexStatus=await api('/codex/status').catch(()=>null);mafStatus=await api('/maf/status').catch(()=>null);n8nData=null;n8nTemplates=null;n8nEvents=null;if(n8nStatus&&n8nStatus.status==='connected'&&p){n8nData=await api(`/n8n/workflows?project_id=${p}`).catch(()=>null);n8nTemplates=await api('/n8n/templates').catch(()=>null);n8nEvents=await api(`/n8n/events?project_id=${p}`).catch(()=>null)}perfData=await api('/org/performance').catch(()=>null);swData=await api('/switchboard/items').catch(()=>null);recruitData=await api('/recruit/overview').catch(()=>null);hierData=await api('/org/hierarchy').catch(()=>null);deploysData=p?await api(`/projects/${p}/deploys`).catch(()=>null):null;dispatchData=await api('/dispatch/runs').catch(()=>null);occupancyData=await api('/occupancy').catch(()=>null);projectBudgetData=p?await api('/projects/'+p+'/budget').catch(()=>null):null;evoData=await api('/evolution/overview').catch(()=>null);pendingData=await api('/pending-tasks').catch(()=>null);iterData=await api('/iterations').catch(()=>null);autoRunsData=p?await api('/automation/runs?project_id='+p).catch(()=>null):null;render()}catch(e){if(ticket===sequence)toast(e.message)}}
-function choose(id){selected=id;detail=null;view='总览';render();load()}
-function newProject(){modal('新建独立项目',[{name:'template',label:'任务模板',options:(overview.templates||['建站']).map(t=>[t,t])},{name:'name',label:'项目名称',max:100},{name:'goal',label:'目标 / 交付要求',long:true,max:5000}],async d=>{const p=await api('/projects',d);selected=p.id;view='总览'})}
+async function loadOtherViews(){
+  const ticket=++sequence;
+  const read=async(path,required=false)=>{
+    const data=await (required?api(path):api(path).catch(()=>null));
+    if(ticket!==sequence)throw Error('数据已过期');
+    return data;
+  };
+  try{
+    const [o]=await Promise.all([read('/overview',true),refreshEmergencyStop()]);
+    if(ticket!==sequence)return;
+    costsData=await read('/stats/costs');
+    modelsList=await read('/models');
+    if(!o.projects.some(p=>p.id===selected))selected=o.projects[0]?.id??null;
+    const p=selected;
+    detail=p?await read('/projects/'+p,true):null;
+    n8nStatus=await read('/n8n/status');
+    codexStatus=await read('/codex/status');
+    mafStatus=await read('/maf/status');
+    n8nData=null;
+    n8nTemplates=null;
+    n8nEvents=null;
+    if(n8nStatus?.status==='connected'&&p){
+      n8nData=await read(`/n8n/workflows?project_id=${p}`);
+      n8nTemplates=await read('/n8n/templates');
+      n8nEvents=await read(`/n8n/events?project_id=${p}`);
+    }
+    perfData=await read('/org/performance');
+    swData=await read('/switchboard/items');
+    recruitData=await read('/recruit/overview');
+    hierData=await read('/org/hierarchy');
+    deploysData=p?await read(`/projects/${p}/deploys`):null;
+    dispatchData=await read('/dispatch/runs');
+    occupancyData=await read('/occupancy');
+    projectBudgetData=p?await read('/projects/'+p+'/budget'):null;
+    evoData=await read('/evolution/overview');
+    pendingData=await read('/pending-tasks');
+    iterData=await read('/iterations');
+    autoRunsData=p?await read('/automation/runs?project_id='+p):null;
+    overview=o;
+    render();
+  }catch(e){if(ticket===sequence)toast(e.message)}
+}
+
+function load(){
+  if(view!=='总览')return loadOtherViews();
+  if(!dashboard)render();
+  scheduleDashboardRefresh();
+  refreshDashboard(true);
+}
+
+function choose(id){
+  selectProject(id);
+  view='总览';
+  return load();
+}
+function newProject(){modal('新建独立项目',[{name:'template',label:'任务模板',options:(dashboard?.panels.projects.data?.templates||overview?.templates||['建站']).map(t=>[t,t])},{name:'name',label:'项目名称',max:100},{name:'goal',label:'目标 / 交付要求',long:true,max:5000}],async d=>{const p=await api('/projects',d);selectProject(p.id);view='总览'})}
 function newKnowledge(){if(!selected)return toast('先创建或选择项目');const p=selected;modal('录入经验',[{name:'title',label:'经验名称',max:150},{name:'body',label:'经验内容（不要包含密钥或客户隐私）',long:true,max:20000},{name:'scope',label:'可见范围（共享即授权其他项目查看）',options:[['private','仅当前项目'],['shared','公司共享']]}],d=>api(`/projects/${p}/knowledge`,d))}
 function action(t,a){const p=selected;if(a==='start'){api(`/projects/${p}/tasks/${t.id}`,{action:a}).then(load).catch(e=>toast(e.message));return}const fields=[{name:'evidence',label:a==='submit'?'成果与自测证据（提交时程序将自动检查）':'成果、验收依据、驳回理由或交接说明',long:true}];if(a==='submit'){const deps=overview.departments[t.dept]||[],opts=[['','— 未参与 —'],...deps[1].map(x=>[x,x]),[deps[0],deps[0]]];fields.push({name:'requirement_by',label:'需求制定者（可选）',options:opts,required:false},{name:'designed_by',label:'方案设计者（可选）',options:opts,required:false},{name:'test_standard_by',label:'测试标准制定者（可选）',options:opts,required:false},{name:'code_modified_by',label:'代码修改者（可选）',options:opts,required:false},{name:'supervisor_by',label:'主管实质参与（可选）',options:opts,required:false},{name:'director_by',label:'总监实质参与（可选）',options:opts,required:false})}modal(({submit:'提交成果',replace:'人工安排替补'})[a],fields,d=>api(`/projects/${p}/tasks/${t.id}`,{action:a,...d}))}
 function executeTask(t){modal('执行任务 · Codex',[{name:'prompt',label:'执行指令（留空用任务默认指令）',long:true,required:false},{name:'sandbox',label:'沙箱',options:[['workspace-write','workspace-write（可在工作区内改文件）'],['read-only','read-only（只读）']]}],async d=>{const r=await api(`/projects/${selected}/tasks/${t.id}/execute`,{prompt:d.prompt||'',sandbox:d.sandbox});toast('Codex 执行完成：改动 '+(r.changed_files||[]).length+' 个文件 · Token '+(r.total_tokens==null?'未知':r.total_tokens));await load()})}
@@ -45,9 +98,17 @@ function fileToB64(f){return f.arrayBuffer().then(ab=>{const b=new Uint8Array(ab
 function downscaleImage(f,maxW){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const w=Math.min(img.width,maxW),h=Math.max(1,Math.round(img.height*w/img.width)),cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(img,0,0,w,h);URL.revokeObjectURL(img.src);cv.toBlob(bl=>{if(!bl)return rej(Error('图片压缩失败'));bl.arrayBuffer().then(ab=>{const b=new Uint8Array(ab);let s='';for(let i=0;i<b.length;i+=16384)s+=String.fromCharCode(...b.subarray(i,i+16384));res(btoa(s))})},'image/jpeg',0.8)};img.onerror=()=>rej(Error('图片读不出来'));img.src=URL.createObjectURL(f)})}
 function attachThumb(pid,aid){const img=make('img',undefined,'attachthumb');img.alt='图片 #'+aid;fetch(apiBase+'/projects/'+pid+'/assets/'+aid,{headers:{'X-One-Token':token}}).then(r=>{if(!r.ok)throw Error(''+r.status);return r.blob()}).then(bl=>{img.src=URL.createObjectURL(bl)}).catch(()=>{img.alt='图片加载失败'});return img}
 function renderAttach(b,json){try{const at=JSON.parse(json||'');if(!at||typeof at!=='object')return;if(at.images)for(const aid of at.images)b.append(attachThumb(selected,aid));if(at.video)b.append(make('div','🎬 视频（'+at.video.frames+' 帧画面，已看完画面，未听声音）','attachvideo'));if(at.links)for(const l of at.links)b.append(make('div','🔗 '+(l.title||'需 JS 渲染，只认出平台/编号')+' · '+l.final_url,'attachlink'))}catch{}}
-function chat(){const s=panel('与 ONE OS 对话');const log=make('div',undefined,'chatlog chatbubbles');
-for(const m of detail?.messages||[]){const b=make('div',undefined,'msg bubble '+(m.role==='user'?'user':m.role==='assistant'?'assistant':'system'));b.dataset.mid=m.id;if(m.role==='assistant'){b.append(make('small',m.sender||'AI 文本助手','sender'),make('div',m.body,'bubblebody'))}else{b.append(make('div',m.body,'bubblebody'))}if(m.attachment_json)renderAttach(b,m.attachment_json);log.append(b)}
-log.append(make('p','发一句话，总机按内容处理：提问直接回答；工作指令先报预算、直接派单，完成后把交付发回这里；查预算、账本直接读库，不花 Token。发送即可能调用模型、花费 Token。','muted'));s.append(log);
+function renderChatLog(log,messages){
+const scrollTop=log.scrollTop;
+log.replaceChildren();
+for(const m of messages){const b=make('div',undefined,'msg bubble '+(m.role==='user'?'user':m.role==='assistant'?'assistant':'system'));b.dataset.mid=m.id;if(m.role==='assistant'){b.append(make('small',m.sender||'AI 文本助手','sender'),make('div',m.body,'bubblebody'))}else{b.append(make('div',m.body,'bubblebody'))}if(m.attachment_json)renderAttach(b,m.attachment_json);log.append(b)}
+log.append(make('p','发一句话，总机按内容处理：提问直接回答；工作指令先报预算、直接派单，完成后把交付发回这里；查预算、账本直接读库，不花 Token。发送即可能调用模型、花费 Token。','muted'));
+log.scrollTop=scrollTop;
+}
+function chat(messages=detail?.messages||[]){
+const s=panel('与 ONE OS 对话'),log=make('div',undefined,'chatlog chatbubbles');
+renderChatLog(log,messages);
+s.append(log);
 const f=make('form',undefined,'chatbar'),t=make('textarea');t.placeholder='跟 ONE OS 说句话…';t.maxLength=12000;
 t.addEventListener('input',()=>{t.style.height='auto';t.style.height=Math.min(t.scrollHeight,160)+'px'});
 t.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();f.requestSubmit()}});
@@ -70,9 +131,9 @@ showAttach()}catch(err){toast(err.message)}};inp.click()},'attachbtn');attach.ti
 const send=make('button','➤','sendbtn primary');send.type='submit';send.setAttribute('aria-label','发送');send.disabled=!selected;
 f.onsubmit=async e=>{e.preventDefault();const body=t.value.trim();if(!body)return toast('先输入内容');send.disabled=true;try{if(pendingAttach.images.length||pendingAttach.video!==null){await api(`/projects/${selected}/ask`,{body,image_asset_ids:pendingAttach.images,video_asset_id:pendingAttach.video,confirm_paid:true});pendingAttach={images:[],video:null};}else{await api(`/projects/${selected}/chat`,{body});}t.value='';t.style.height='auto';await load()}catch(err){toast(err.message);await load()}finally{send.disabled=!selected}};
 add(f,attach,t,send);s.append(chips);s.append(f);showAttach();return s}
-function deptLight(dept){const d=(overview.dept_status||{})[dept];if(!d)return '● 待命';return d.working?('● 工作中（运行 '+d.running+' · 待审 '+d.review+' · 升级 '+d.escalated+'）'):'● 待命'}
-function hero(){const s=make('section',undefined,'hero');add(s,make('h1','ONE OS 壹号'),make('p','一句指令 · 多项目并行管理 · 真实状态驱动','muted'));const orb=make('div',undefined,'orb');add(orb,make('span','⬡'),make('b','中央总机'));s.append(orb);add(s,make('p',overview.integration.ai==='enabled'?'总机已配置（单次调用）':'总机未连接','muted'));const _sw=overview.stats&&overview.stats.switchboard_open;if(_sw)add(s,make('p','中央总机待办 '+_sw+' 项（见任务调度）','muted'));add(s,make('p','老板：Watanabe（最终决策 · 最终授权确认人）→ 中央总机（程序化管理中枢）→ 6 位总监 → 主管 → 员工。状态灯来自全部项目的真实任务记录。','muted'));const g=make('div',undefined,'depts'),icons=['◎','⌘','▧','✓','◇','▥'];const dirs=(hierData&&hierData.directors)||[];Object.entries(overview.departments).forEach(([key,[name,subs]],i)=>{const st=(overview.dept_status||{})[key]||{working:false};const d=make('div',undefined,'dept '+(st.working?'live':''));const holder=(overview.employees||[]).find(e=>e.dept===key&&e.position===name);add(d,make('div',icons[i],'symbol'),make('h3',name),make('div',deptLight(key),'state '+(st.working?'running':'pending')));if(holder)d.append(make('p',holder.model_id||holder.model,'muted'));const det=make('details');det.append(make('summary','展开下属与人才池'));const dir=dirs.find(x=>x.dept===key);if(dir){for(const sv of dir.supervisors){const h=sv.holders[0];det.append(make('p','└ '+sv.position+(h?' — '+(h.model_id||h.model)+'（'+h.state+'）':' — 未填人'),'pre'));for(const p of sv.pool){det.append(make('p','　'+(p.kind==='backup'?'替补':'候选')+' · '+p.model_id+' · '+p.basis,'muted'));for(const l of capLines(p)||[])det.append(make('p','　　'+l,'muted'))}}for(const p of dir.pool){det.append(make('p','总监人才池 · '+(p.kind==='backup'?'替补':'候选')+' · '+p.model_id+' · '+p.basis,'muted'));for(const l of capLines(p)||[])det.append(make('p','　　'+l,'muted'))}for(const pp of dir.planned)det.append(make('p','待招规划岗 · '+pp.position+'（未填人）','muted'))}else{for(const x of subs)det.append(make('div','└ '+x))}d.append(det);g.append(d)});s.append(g);return s}
-function homeProjects(){const s=panel('项目状态 · 点击切换项目');if(!overview.projects.length)return add(s,make('p','暂无项目','muted'));for(const p of overview.projects){const b=button('',()=>choose(p.id),'proj '+(p.id===selected?'selected':''));add(b,make('b',p.name),progress(p.done,p.total),make('small',`${p.done}/${p.total} 已验收`));s.append(b)}s.append(button('＋ 新建项目',newProject,'primary'));return s}
+function deptLight(d){return d.working?('● 工作中（运行 '+d.running+' · 待审 '+d.review+' · 升级 '+d.escalated+'）'):'● 待命'}
+function hero(data){const s=make('section',undefined,'hero');add(s,make('h1','ONE OS 壹号'),make('p','一句指令 · 多项目并行管理 · 真实状态驱动','muted'));const orb=make('div',undefined,'orb');add(orb,make('span','⬡'),make('b','中央总机'));s.append(orb);add(s,make('p',data.ai==='enabled'?'总机已配置（单次调用）':'总机未连接','muted'));const _sw=data.switchboard_open;if(_sw)add(s,make('p','中央总机待办 '+_sw+' 项（见任务调度）','muted'));add(s,make('p','老板：Watanabe（最终决策 · 最终授权确认人）→ 中央总机（程序化管理中枢）→ 6 位总监 → 主管 → 员工。状态灯来自全部项目的真实任务记录。','muted'));const g=make('div',undefined,'depts'),icons=['◎','⌘','▧','✓','◇','▥'];Object.entries(data.departments).forEach(([key,[name,subs]],i)=>{const st=data.dept_status[key]||{working:false};const d=make('div',undefined,'dept '+(st.working?'live':''));const dir=data.directors.find(x=>x.dept===key),holder=dir?.holders[0];add(d,make('div',icons[i],'symbol'),make('h3',name),make('div',deptLight(st),'state '+(st.working?'running':'pending')));if(holder)d.append(make('p',holder.model_id||holder.model,'muted'));const det=make('details');det.append(make('summary','展开下属与人才池'));det.dataset.dept=key;if(dir){for(const sv of dir.supervisors){const h=sv.holders[0];det.append(make('p','└ '+sv.position+(h?' — '+(h.model_id||h.model)+'（'+h.state+'）':' — 未填人'),'pre'));for(const p of sv.pool){det.append(make('p','　'+(p.kind==='backup'?'替补':'候选')+' · '+p.model_id+' · '+p.basis,'muted'));for(const l of capLines(p)||[])det.append(make('p','　　'+l,'muted'))}}for(const p of dir.pool){det.append(make('p','总监人才池 · '+(p.kind==='backup'?'替补':'候选')+' · '+p.model_id+' · '+p.basis,'muted'));for(const l of capLines(p)||[])det.append(make('p','　　'+l,'muted'))}for(const pp of dir.planned)det.append(make('p','待招规划岗 · '+pp.position+'（未填人）','muted'))}else{for(const x of subs)det.append(make('div','└ '+x))}d.append(det);g.append(d)});s.append(g);return s}
+function homeProjects(data){const s=panel('项目状态 · 点击切换项目');if(!data.projects.length)return add(s,make('p','暂无项目','muted'));s.append(...projectButtons(data.projects));s.append(button('＋ 新建项目',newProject,'primary'));return s}
 function poolLines(list){const out=[];for(const p of list||[]){out.push((p.kind==='backup'?'替补':'候选')+' · '+p.model_id+'（'+p.status+'） — '+p.basis);for(const l of capLines(p)||[])out.push('　'+l)}return out}
 function capLines(o){ // 能力三分类（路线 04 阶段四）：已验证 / 供应商声明 / 待考核，分开三行，绝不并成一个分数；无数据时回退 basis
   try{const cc=o&&o.capability_json?JSON.parse(o.capability_json):(o&&o.capability_classes||null);
@@ -173,7 +234,7 @@ async function evoRun(id){
   return '未知引擎';
 }
 function resources(){const s=panel('资源中心 · 接入状态');for(const [n,d] of [['AI 模型网关',overview.integration.ai==='enabled'?'已配置 · 经融合总机单次调用':'未连接 · 不产生模型费用'],['融合总机',overview.integration.switchboard==='fused'?'已接入 · switchboard_fused.call_model（单次调用，独立预算）':'未接入'],['Microsoft Agent Framework',mafLabel()],['Codex 执行环境',codexLabel()],['n8n',n8nLabel()],['SQLite 数据库','已连接'],['文件上传','已支持项目私有文件 · 单文件2 MiB'],['自动部署','已上线 · 部署中心']])add(s,make('div',n+' — '+d,'task'));return s}
-function charts(){const s=panel('数据总览 · 实时统计');const st=overview.stats||{projects:0,tasks_by_status:{},budget:{used:0,total:0}};const by=st.tasks_by_status||{};const tot=Object.values(by).reduce((a,b)=>a+b,0);add(s,make('p',`项目 ${st.projects} 个 · 任务 ${tot} 个`,'muted'));for(const k of ['pending','ready','running','review','done','escalated']){const n=by[k]||0,r=make('div',undefined,'row'),pr=progress(n,tot);pr.style.flex='1';add(r,make('span',status[k]),pr,make('b',String(n)));s.append(r)}const b=st.budget||{};if(b.total){add(s,make('p',`预算已用 ${b.used} / ${b.total} Token`,'muted'));const pr=progress(b.used,b.total);pr.style.flex='1';const r=make('div',undefined,'row');add(r,make('span','预算'),pr,make('b',Math.round(b.used/b.total*100)+'%'));s.append(r)}return s}
+function charts(st){const s=panel('数据总览 · 实时统计');const by=st.tasks_by_status||{};const tot=Object.values(by).reduce((a,b)=>a+b,0);add(s,make('p',`项目 ${st.projects} 个 · 任务 ${tot} 个`,'muted'));for(const k of ['pending','ready','running','review','done','escalated']){const n=by[k]||0,r=make('div',undefined,'row'),pr=progress(n,tot);pr.style.flex='1';add(r,make('span',status[k]),pr,make('b',String(n)));s.append(r)}const b=st.budget||{};if(b.total){add(s,make('p',`预算已用 ${b.used} / ${b.total} Token`,'muted'));const pr=progress(b.used,b.total);pr.style.flex='1';const r=make('div',undefined,'row');add(r,make('span','预算'),pr,make('b',Math.round(b.used/b.total*100)+'%'));s.append(r)}return s}
 function costs(){const s=panel('成本统计 · Token 用量（仅 Token，不含金额）');const c=costsData;if(!c)return add(s,make('p','暂无调用记录','muted'));const t=c.total;add(s,make('p',`调用 ${t.calls} 次 · Prompt ${t.prompt_tokens} · Completion ${t.completion_tokens} · 合计 ${t.prompt_tokens+t.completion_tokens} Token`,'muted'));const sec=(title,obj)=>{add(s,make('p',title,'muted'));const ks=Object.keys(obj);if(!ks.length){s.append(make('p','暂无数据','muted'));return}for(const k of ks){const v=obj[k],r=make('div',undefined,'row');add(r,make('span',k),make('b',`${v.calls} 次 · ${v.prompt_tokens+v.completion_tokens} Token`));s.append(r)}};sec('按模型',c.by_model);sec('按天',c.by_day);sec('按项目',c.by_project);return s}
 function deployKindName(k){return {static:'静态网站',python:'Python 服务',n8n_workflow:'n8n 工作流',self:'ONE-OS 自身'}[k]||k}
 function deployStatusName(s){return {created:'已创建',running:'部署中',awaiting_authorization:'等待授权',awaiting_verification:'等待重启验证',success:'成功',failed:'失败',rolled_back:'已回滚'}[s]||s}
@@ -183,5 +244,214 @@ async function pollRun(rid){for(let i=0;i<90;i++){await new Promise(r=>setTimeou
 function runStepsBox(run){const d=make('details');d.append(make('summary','查看 9 步记录与证据'));const box=make('div');d.append(box);d.addEventListener('toggle',async()=>{if(!d.open||box.dataset.done)return;box.dataset.done='1';try{const r=await api(`/projects/${selected}/deploys/runs/${run.id}`);const steps=JSON.parse(r.steps_json||'[]');if(!steps.length)box.append(make('p','暂无步骤记录','muted'));for(const s of steps)box.append(make('p',(s.status==='pass'?'✓ ':s.status==='fail'?'✗ ':'… ')+s.name+' — '+s.detail,'pre'));const ev=JSON.parse(r.evidence_json||'{}');if(ev.prod_url)box.append(make('p','生产地址：'+(deployPublicUrl(run.port)||ev.prod_url)+(deployPublicUrl(run.port)?'（本地：'+ev.prod_url+'）':''),'pre'));if(ev.backup_path)box.append(make('p','备份点：'+ev.backup_path,'pre'));if(ev.files&&ev.files.length)box.append(make('p','文件：'+ev.files.join(', '),'pre'))}catch(err){box.append(make('p','读取失败：'+err.message,'muted'))}});return d}
 function dispatchPanel(){const s=panel('自动派单 · 一句话组织相关部门');add(s,make('p','输入一句话指令，总机自动建项目、分部门、排员工、执行、三段审核、独立测试、按授权部署并交付。只有技术部有真实执行器（Codex）；没有执行器的部门任务会诚实标“待人工”，不伪造交付物。','muted'));if(projectBudgetData){const b=projectBudgetData;add(s,make('p',`当前项目预算：已用 ${b.used} / 总额 ${b.budget_total} token（剩余 ${b.remaining}）· 成本账本已记 ${b.ledger_used}（无项目归属 ${b.ledger_unknown}）`,'muted'));s.append(button('调整项目预算',()=>modal('调整项目预算 · 当前项目',[{name:'budget_total',label:'预算总额 token（1000~500000，不可低于已用）',type:'number',value:String(b.budget_total)}],async d=>{await api('/projects/'+selected+'/budget',{budget_total:parseInt(d.budget_total,10)});toast('项目预算已更新');await load()})))}const row=make('div',undefined,'row'),ins=make('input');ins.placeholder='一句话指令，例如：做一个团队值班表静态页';ins.maxLength=500;const bud=make('input');bud.type='number';bud.value='150000';bud.title='预算上限 token（默认 150000，超了停下）';const chk=make('input');chk.type='checkbox';chk.title='部署自动通过第 7 步';const b=make('button','开始自动派单','primary');add(row,ins,bud,chk,make('span','自动部署'),b);s.append(row);b.onclick=async()=>{if(!ins.value.trim())return toast('先输入一句话指令');b.disabled=true;try{const r=await api('/dispatch',{instruction:ins.value,budget_tokens:parseInt(bud.value||'150000',10),auto_deploy:chk.checked});toast('派单已启动：项目 #'+r.project_id+'（模板 '+r.template+'）');ins.value='';await load()}catch(e){toast(e.message);b.disabled=false}};const runs=(dispatchData&&dispatchData.runs)||[];if(!runs.length)s.append(make('p','暂无派单记录','muted'));for(const r of runs.slice(0,8)){const x=make('div',undefined,'task');add(x,make('b','#'+r.id+' · '+r.instruction),make('p',dispatchStatus[r.status]+' · 模板 '+r.template+' · 已用 '+r.used_tokens+' / 上限 '+r.budget_tokens+' token'+(r.error?' · '+r.error:''),'muted'));if(r.deliver_url){const pub=deployPublicUrlFromLocal(r.deliver_url);const a=make('a',pub);a.href=pub;a.target='_blank';x.append(make('p','交付地址：'),a)}if(resumableDispatchStatuses.includes(r.status))x.append(button('续跑',async()=>{try{await api('/dispatch/runs/'+r.id+'/resume',{});await load()}catch(e){toast(e.message)}}));if(r.status==='running')x.append(button('取消',async()=>{await api('/dispatch/runs/'+r.id+'/cancel',{});await load()}));const d=make('details');d.append(make('summary','查看派单步骤'));const box=make('div');d.append(box);d.addEventListener('toggle',async()=>{if(!d.open||box.dataset.done)return;box.dataset.done='1';try{const rr=await api('/dispatch/runs/'+r.id);if(!rr.steps.length)box.append(make('p','暂无步骤记录','muted'));for(const st of rr.steps)box.append(make('p',(st.status==='ok'?'✓ ':st.status==='error'?'✗ ':'… ')+st.step+' — '+st.detail+(st.tokens?'（'+st.tokens+' token）':''),'pre'))}catch(err){box.append(make('p','读取失败：'+err.message,'muted'))}});x.append(d);s.append(x)}return s}
 function deployPanel(){const s=panel('部署中心 · 统一部署');if(!deploysData)return add(s,make('p','部署数据读取失败','muted'));if(!selected)return add(s,make('p','先创建或选择项目','muted'));const lim=deploysData.limits;add(s,make('p',`部署根目录 ${deploysData.deploy_root} · 每服务 CPU ${lim.cpu_quota} / 内存 ${lim.memory_max} · 端口 ${lim.port_range[0]}-${lim.port_range[1]} · 运行器 ${lim.runner==='systemd'?'systemd（服务隔离）':'本地测试进程'} · n8n ${deploysData.n8n_configured?'已连接':'未接入（工作流部署不可用）'}`,'muted'));add(s,make('p','受保护路径禁止覆盖：Room 3 / Room 4 / live store / ONE-OS 代码。普通部署不能覆盖这些路径；ONE-OS 自身部署是例外，只更新 ONE-OS 自己的代码。','muted'));const pol=deploysData.policy||{auto_deploy:false};const polActive=!!(pol.auto_deploy&&!pol.revoked);const polScope=pol.scope&&pol.scope!=='project'?('仅 '+pol.scope):'项目级';const polExp=pol.expires_at?(' · 有效期至 '+pol.expires_at):' · 无过期';add(s,make('p','预授权：'+(polActive?('已开启（'+polScope+polExp+'；新部署自动通过第 7 步，ONE-OS 自身部署也一样；出问题可回滚到上一个版本）'):'未开启（每次部署到第 7 步需手动授权）')+(pol.revoked?' · 已撤销':''),'muted'));s.append(button(polActive?'关闭预授权':'开启预授权',()=>modal(polActive?'关闭部署预授权':'开启部署预授权',[{name:'confirm',label:'输入 YES 确认'}],async d=>{if(d.confirm!=='YES')throw Error('请输入 YES 确认');await api(`/projects/${selected}/deploys/policy`,{auto_deploy:!polActive});await load()})));if(polActive)s.append(button('撤销预授权',()=>modal('撤销部署预授权',[{name:'confirm',label:'输入 YES 确认撤销（撤销后每次部署需手动授权）'}],async d=>{if(d.confirm!=='YES')throw Error('请输入 YES 确认');await api(`/projects/${selected}/deploys/policy/revoke`,{});await load()})));s.append(button('＋ 新建部署目标',()=>{const assets=(detail&&detail.assets)||[];if(!assets.length)return toast('先在资源中心上传资料文件作为部署源（zip 或单个文件）');modal('新建部署目标',[{name:'name',label:'目标名称',max:100},{name:'kind',label:'类型',options:[['static','静态网站（zip 或 .html）'],['python','Python 服务（app.py / main.py，监听 $PORT）'],['n8n_workflow','n8n 工作流（工作流 JSON）'],['self','ONE-OS 自身（zip 内含 src/ 目录，遵循预授权）']]},{name:'source_asset_id',label:'部署源文件',options:assets.map(a=>[String(a.id),a.name])}],async d=>{await api(`/projects/${selected}/deploys`,{kind:d.kind,name:d.name,source_asset_id:Number(d.source_asset_id)});await load()})}));const targets=deploysData.targets||[];if(!targets.length)s.append(make('p','暂无部署目标','muted'));for(const t of targets){const x=make('div',undefined,'task');const runs=(deploysData.runs||[]).filter(r=>r.target_id===t.id);const last=runs[0];add(x,make('b',t.name+' · '+deployKindName(t.kind)),make('p',`端口 ${t.port} · ${t.target_path} · ${deployStatusName(t.status)}`+(last?` · 最近：${last.version} ${deployStatusName(last.status)}`:''),'muted'));if(last&&last.evidence_json){try{const ev=JSON.parse(last.evidence_json);if(ev.prod_url){const pub=deployPublicUrl(t.port);const a=make('a',pub||ev.prod_url);a.href=pub||ev.prod_url;a.target='_blank';x.append(make('p','交付地址：'),a)}}catch(e){}}const a=make('div',undefined,'row');a.append(button('部署',async()=>{const r=await api(`/projects/${selected}/deploys/${t.id}/run`,{});toast('部署已开始：'+r.version);pollRun(r.run_id)}));if(last)a.append(button('查看记录',()=>{const d=make('details');d.open=true;d.append(runStepsBox(last));x.append(d)}));add(x,a);s.append(x)}const runs=(deploysData.runs||[]).slice(0,8);if(runs.length){add(s,make('p','最近部署记录','muted'));for(const r of runs){const x=make('div',undefined,'task');const t=targets.find(z=>z.id===r.target_id);add(x,make('b',(t?t.name:'目标 '+r.target_id)+' · '+r.version),make('p',deployStatusName(r.status)+' · '+r.created+(r.finished?' → '+r.finished:''),'muted'));const a=make('div',undefined,'row');if(r.status==='awaiting_authorization')a.append(button('手动授权并继续部署',async()=>{await api(`/projects/${selected}/deploys/runs/${r.id}/authorize`,{});pollRun(r.id)}));if(['success','failed'].includes(r.status)){try{const ev=JSON.parse(r.evidence_json||'{}');if(ev.backup_path)a.append(button('回滚到备份点',()=>{const bp=ev.backup_path;modal('回滚到备份点 · '+r.version+'（备份点 '+bp+'）',[{name:'confirm',label:'输入 YES 确认回滚（当前线上代码将被备份点覆盖并重启服务）'}],async d=>{if(d.confirm!=='YES')throw Error('请输入 YES 确认');const n=await api(`/projects/${selected}/deploys/runs/${r.id}/rollback`,{});toast(n.note)})}))}catch(e){}}add(x,a,runStepsBox(r));s.append(x)}}return s}
-function render(){if(!overview)return;document.body.classList.toggle('home-b8',view==='总览');$('integration').textContent='AI：'+(overview.integration.ai==='enabled'?'已配置（单次调用）':'未连接')+' / n8n：'+({connected:'已连接',not_configured:'未接入',error:'未连接'}[overview.integration.n8n]||'未接入');$('nav').replaceChildren(...pages.map(n=>button(n,()=>{view=n;window.scrollTo(0,0);if(n==='系统迭代')refreshIterations();else render()},view===n?'active':'')));$('count').textContent=`(${overview.projects.length})`;$('projects').replaceChildren();for(const p of overview.projects){const b=button('',()=>choose(p.id),'proj '+(p.id===selected?'selected':''));add(b,make('b',p.name),progress(p.done,p.total),make('small',`${p.done}/${p.total} 已验收`));$('projects').append(b)}const m=$('main');m.replaceChildren();if(view==='总览'){m.append(hero(),homeProjects(),charts(),chat())}else if(view==='项目中心'){const p=panel('全部项目');p.append(button('＋ 新建项目',newProject,'primary'));for(const x of overview.projects)p.append(button(`${x.name} · ${x.done}/${x.total}`,()=>choose(x.id)));add(m,p,dispatchPanel(),deployPanel(),chat())}else if(view==='任务调度')m.append(taskList(),switchboardPanel(),pendingPanel());else if(view==='组织管理')m.append(org(),recruitPanel(),perfPanel());else if(view==='知识经验')m.append(knowledgeList());else if(view==='资源中心')add(m,resources(),n8nPanel(),codexPanel(),assetList(),costs());else if(view==='系统迭代')m.append(iterations());else m.append(settings());const r=$('right');r.replaceChildren();const k=panel('项目协同与经验机制');add(k,make('p','项目任务、对话与私有经验隔离。'),make('p','共享经验须由用户明确录入，再按项目引用。','muted'));const q=panel('当前任务概况');for(const st of ['running','review','done','escalated','blocked'])add(q,add(make('div',undefined,'row'),make('span',status[st]),make('b',detail?.tasks.filter(x=>x.status===st).length||0,st)));const ev=panel('执行时间线');for(const e of detail?.events||[]){const d=make('div',undefined,'event');add(d,make('small',e.created+' UTC'),make('div',e.body));ev.append(d)}add(r,k,q,ev)}
+function renderIntegration(integration){
+  const ai=integration.ai==='enabled'?'已配置（单次调用）':'未连接';
+  const n8n={connected:'已连接',not_configured:'未接入',error:'未连接'}[integration.n8n]||'未接入';
+  $('integration').textContent=`AI：${ai} / n8n：${n8n}`;
+}
+
+function projectButtons(projects){
+  return projects.map(p=>{
+    const b=button('',()=>choose(p.id),'proj '+(p.id===selected?'selected':''));
+    return add(b,make('b',p.name),progress(p.done,p.total),make('small',`${p.done}/${p.total} 已验收`));
+  });
+}
+
+function renderProjectSidebar(projects){
+  $('count').textContent=`(${projects.length})`;
+  $('projects').replaceChildren(...projectButtons(projects));
+}
+
+function renderRight(projectDetail,loading){
+  const k=panel('项目协同与经验机制');
+  add(k,make('p','项目任务、对话与私有经验隔离。'),make('p','共享经验须由用户明确录入，再按项目引用。','muted'));
+  const q=panel('当前任务概况');
+  if(loading){
+    q.append(loading);
+  }else{
+    for(const st of ['running','review','done','escalated','blocked']){
+      const count=projectDetail?.tasks.filter(task=>task.status===st).length||0;
+      add(q,add(make('div',undefined,'row'),make('span',status[st]),make('b',count,st)));
+    }
+  }
+  const ev=panel('执行时间线');
+  for(const e of projectDetail?.events||[]){
+    const row=make('div',undefined,'event');
+    add(ev,add(row,make('small',e.created+' UTC'),make('div',e.body)));
+  }
+  $('right').replaceChildren(k,q,ev);
+}
+
+const dashboardBlocks={
+  hero: {title:'中央总机 · 部门状态', draw:hero},
+  projects: {title:'项目状态 · 点击切换项目', draw:homeProjects},
+  stats: {title:'数据总览 · 实时统计', draw:charts},
+  chat: {title:'与 ONE OS 对话'},
+};
+let dashboard=null, dashboardTimer=null;
+
+function dashboardBlock(status,node){
+  return {node,status,data:null,snapshot:null,latest:0};
+}
+
+function mountDashboard(){
+  ++sequence;
+  const panels={};
+  for(const [name,{title}] of Object.entries(dashboardBlocks)){
+    const status=make('p','正在读取…','muted');
+    panels[name]=dashboardBlock(status,add(panel(title),status));
+  }
+  $('main').replaceChildren(...Object.values(panels).map(block=>block.node));
+  $('projects').replaceChildren(make('p','正在读取…','muted'));
+  $('count').textContent='';
+  $('integration').textContent='正在读取接入状态';
+  panels.integration=dashboardBlock($('integration'));
+  panels.detail=dashboardBlock(make('p','正在读取…','muted'));
+  renderRight(null,panels.detail.status);
+  dashboard={panels, request:0, revision:0, selection:0, projectRequest:0};
+}
+
+function replaceDashboardPanel(block,node){
+  block.node.replaceWith(node);
+  block.node=node;
+}
+
+function selectProject(id, explicit=true){
+  if(selected===id)return;
+  selected=id;
+  detail=null;
+  if(!dashboard)return;
+  if(explicit)dashboard.selection++;
+  const {chat:conversation,projects,detail:projectDetail}=dashboard.panels;
+  if(conversation.data){
+    replaceDashboardPanel(conversation,chat([]));
+    conversation.data=null;
+    conversation.snapshot=null;
+  }
+  if(projectDetail.data){
+    projectDetail.data=null;
+    projectDetail.snapshot=null;
+    projectDetail.status=make('p','正在读取…','muted');
+    renderRight(null,projectDetail.status);
+  }
+  if(projects.data){
+    replaceDashboardPanel(projects,homeProjects(projects.data));
+    renderProjectSidebar(projects.data.projects);
+  }
+}
+
+function updateDashboardPanel(home,name,data){
+  const block=home.panels[name], snapshot=JSON.stringify(data);
+  if(snapshot===block.snapshot)return;
+  if(name==='chat'){
+    if(block.status){
+      replaceDashboardPanel(block,chat(data.messages));
+    }else{
+      renderChatLog(block.node.querySelector('.chatlog'),data.messages);
+    }
+  }else if(name==='integration'){
+    renderIntegration(data);
+  }else if(name==='detail'){
+    renderRight(data);
+  }else{
+    const node=dashboardBlocks[name].draw(data);
+    if(name==='hero'){
+      const expanded=new Set([...block.node.querySelectorAll('details')].filter(d=>d.open).map(d=>d.dataset.dept));
+      for(const det of node.querySelectorAll('details'))det.open=expanded.has(det.dataset.dept);
+    }
+    replaceDashboardPanel(block,node);
+    if(name==='projects')renderProjectSidebar(data.projects);
+  }
+  block.status=null;
+  block.snapshot=snapshot;
+  block.data=data;
+}
+
+function refreshDashboard(notify=false){
+  const home=dashboard, revision=home.revision, selection=home.selection;
+  const ticket=++home.request;
+  const projectQuery=selected==null?'':'?project_id='+selected;
+  let warned=false;
+  refreshEmergencyStop();
+  Object.entries(home.panels).forEach(async ([name,block])=>{
+    const projectScoped=name==='chat'||name==='detail';
+    // A slow response may finish after another poll or a project switch.
+    const current=()=>dashboard===home && home.revision===revision &&
+      ticket>block.latest && (!projectScoped||home.selection===selection);
+    try{
+      const data=await api('/dashboard/'+name+(projectScoped?projectQuery:''));
+      if(!current())return;
+      if(!data)throw Error('服务未返回数据');
+      if(projectScoped){
+        // Chat and detail can both resolve the default project. A late response
+        // for a different project must not undo a more recent resolution.
+        if(data.project_id!==selected && ticket<=home.projectRequest)return;
+        selectProject(data.project_id,false);
+        home.projectRequest=Math.max(ticket,home.projectRequest);
+      }
+      updateDashboardPanel(home,name,data);
+      block.latest=ticket;
+    }catch(error){
+      if(!current())return;
+      if(block.status)block.status.textContent='读取失败，稍后重试';
+      if(notify&&!warned){
+        warned=true;
+        toast(error.message);
+      }
+    }
+  });
+}
+
+function scheduleDashboardRefresh(){
+  if(dashboardTimer!=null)return;
+  dashboardTimer=setTimeout(()=>{
+    dashboardTimer=null;
+    scheduleDashboardRefresh();
+    refreshDashboard();
+  },30000);
+}
+
+function stopDashboardRefresh(){
+  if(dashboardTimer!=null)clearTimeout(dashboardTimer);
+  dashboardTimer=null;
+  if(dashboard)dashboard.revision++;
+}
+
+function navigate(name){
+  if(view===name)return;
+  const leavingDashboard=view==='总览';
+  view=name;
+  window.scrollTo(0,0);
+  if(leavingDashboard){
+    stopDashboardRefresh();
+    dashboard=null;
+    overview=null;
+    detail=null;
+    $('main').replaceChildren(make('p','正在读取…','muted'));
+    render();
+    return load();
+  }
+  if(name==='总览')return load();
+  if(name==='系统迭代')return refreshIterations();
+  render();
+}
+
+window.onpagehide=stopDashboardRefresh;
+window.onpageshow=event=>{
+  if(event.persisted&&view==='总览'&&dashboardTimer==null)load();
+};
+
+function render(){
+  document.body.classList.toggle('home-b8',view==='总览');
+  $('nav').replaceChildren(...pages.map(name=>button(name,()=>navigate(name),view===name?'active':'')));
+  if(view==='总览'){
+    if(!dashboard)mountDashboard();
+    return;
+  }
+  if(!overview)return;
+  renderIntegration(overview.integration);
+  renderProjectSidebar(overview.projects);
+  const m=$('main');m.replaceChildren();if(view==='项目中心'){const p=panel('全部项目');p.append(button('＋ 新建项目',newProject,'primary'));for(const x of overview.projects)p.append(button(`${x.name} · ${x.done}/${x.total}`,()=>choose(x.id)));add(m,p,dispatchPanel(),deployPanel(),chat())}else if(view==='任务调度')m.append(taskList(),switchboardPanel(),pendingPanel());else if(view==='组织管理')m.append(org(),recruitPanel(),perfPanel());else if(view==='知识经验')m.append(knowledgeList());else if(view==='资源中心')add(m,resources(),n8nPanel(),codexPanel(),assetList(),costs());else if(view==='系统迭代')m.append(iterations());else m.append(settings());
+  renderRight(detail);
+}
 $('new').onclick=newProject;$('upload').onclick=upload;$('newknowledge').onclick=newKnowledge;$('refresh').onclick=load;$('cancel').onclick=()=>$('dialog').close();$('token').onclick=()=>modal('访问设置',[{name:'token',label:'访问令牌（本地未设置可留空）',type:'password',required:false}],async d=>{token=d.token;sessionStorage.setItem('one-token',token)});load();

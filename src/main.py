@@ -188,14 +188,99 @@ def codex_probe():
         return 'not_configured'
     except Exception:
         return 'error'
+def _project_summaries(c):
+    return rows(c, '''
+        SELECT p.*, COUNT(t.id) total, SUM(CASE WHEN t.status='done' THEN 1 ELSE 0 END) done
+        FROM projects p LEFT JOIN tasks t ON p.id=t.project_id
+        GROUP BY p.id ORDER BY p.id DESC
+    ''')
+
+
+def _switchboard_open(c):
+    return c.execute("SELECT COUNT(*) FROM switchboard_items WHERE status='open'").fetchone()[0]
+
+
+def _overview_stats(c, project_count):
+    return {
+        'projects': project_count,
+        'tasks_by_status': {
+            r['status']: r['n']
+            for r in rows(c, 'SELECT status,COUNT(*) n FROM tasks GROUP BY status')
+        },
+        'budget': read_budget(),
+    }
+
+
+@app.get('/api/dashboard/hero', dependencies=[Depends(auth)])
+def dashboard_hero():
+    with db() as c:
+        return {
+            'ai': 'enabled' if gateway.enabled() else 'not_connected',
+            'switchboard_open': _switchboard_open(c),
+            'departments': DEPTS,
+            'dept_status': recruit.dept_working(c),
+            'directors': recruit.hierarchy(c)['directors'],
+        }
+
+
+@app.get('/api/dashboard/projects', dependencies=[Depends(auth)])
+def dashboard_projects():
+    with db() as c:
+        return {'projects': _project_summaries(c), 'templates': list(TEMPLATES)}
+
+
+@app.get('/api/dashboard/stats', dependencies=[Depends(auth)])
+def dashboard_stats():
+    with db() as c:
+        return _overview_stats(c, c.execute('SELECT COUNT(*) FROM projects').fetchone()[0])
+
+
+def _project_messages(c, project_id):
+    return rows(c, 'SELECT * FROM messages WHERE project_id=? ORDER BY id', (project_id,))
+
+
+def _selected_project_id(c, project_id):
+    return c.execute(
+        'SELECT COALESCE((SELECT id FROM projects WHERE id=?), (SELECT MAX(id) FROM projects))',
+        (project_id,),
+    ).fetchone()[0]
+
+
+def _project_events(c, project_id):
+    return rows(c, 'SELECT * FROM events WHERE project_id=? ORDER BY id DESC LIMIT 100', (project_id,))
+
+
+@app.get('/api/dashboard/chat', dependencies=[Depends(auth)])
+def dashboard_chat(project_id: Optional[int] = None):
+    with db() as c:
+        selected_id = _selected_project_id(c, project_id)
+        return {'project_id': selected_id, 'messages': _project_messages(c, selected_id)}
+
+
+@app.get('/api/dashboard/integration', dependencies=[Depends(auth)])
+def dashboard_integration():
+    return {'ai': 'enabled' if gateway.enabled() else 'not_connected', 'n8n': n8n_probe()}
+
+
+@app.get('/api/dashboard/detail', dependencies=[Depends(auth)])
+def dashboard_detail(project_id: Optional[int] = None):
+    with db() as c:
+        selected_id = _selected_project_id(c, project_id)
+        return {
+            'project_id': selected_id,
+            'tasks': rows(c, 'SELECT status FROM tasks WHERE project_id=? ORDER BY id', (selected_id,)),
+            'events': _project_events(c, selected_id),
+        }
+
+
 @app.get('/api/overview',dependencies=[Depends(auth)])
 def overview():
     with db() as c:
-        prows=rows(c,'''SELECT p.*,COUNT(t.id) total,SUM(CASE WHEN t.status='done' THEN 1 ELSE 0 END) done FROM projects p LEFT JOIN tasks t ON p.id=t.project_id GROUP BY p.id ORDER BY p.id DESC''')
-        tstat={r['status']:r['n'] for r in rows(c,'SELECT status,COUNT(*) n FROM tasks GROUP BY status')}
+        prows=_project_summaries(c)
+        stats={**_overview_stats(c, len(prows)), 'switchboard_open': _switchboard_open(c)}
         try: _idents=conflict.catalog()
         except Exception: _idents=[]
-        return {'projects':prows,'departments':DEPTS,'templates':list(TEMPLATES),'budgets':[dispatch.project_budget_view(c,p['id']) for p in prows],'stats':{'projects':len(prows),'tasks_by_status':tstat,'budget':read_budget(),'switchboard_open':c.execute("SELECT COUNT(*) FROM switchboard_items WHERE status='open'").fetchone()[0]},'employees':rows(c,"SELECT e.*, (SELECT post_no FROM posts WHERE posts.dept=e.dept AND posts.position=e.position) AS post_no FROM employees e ORDER BY e.id"),'rules':rows(c,'SELECT * FROM rules ORDER BY id DESC'),'model_identities':_idents,'dept_status':recruit.dept_working(c),'integration':{'ai':'enabled' if gateway.enabled() else 'not_connected','switchboard':'fused' if gateway.fused_available() else 'not_connected','n8n':n8n_probe(),'codex':codex_probe(),'mode':'manual_with_optional_chat' if gateway.enabled() else 'manual'}}
+        return {'projects':prows,'departments':DEPTS,'templates':list(TEMPLATES),'budgets':[dispatch.project_budget_view(c,p['id']) for p in prows],'stats':stats,'employees':rows(c,"SELECT e.*, (SELECT post_no FROM posts WHERE posts.dept=e.dept AND posts.position=e.position) AS post_no FROM employees e ORDER BY e.id"),'rules':rows(c,'SELECT * FROM rules ORDER BY id DESC'),'model_identities':_idents,'dept_status':recruit.dept_working(c),'integration':{'ai':'enabled' if gateway.enabled() else 'not_connected','switchboard':'fused' if gateway.fused_available() else 'not_connected','n8n':n8n_probe(),'codex':codex_probe(),'mode':'manual_with_optional_chat' if gateway.enabled() else 'manual'}}
 @app.post('/api/projects',dependencies=[Depends(auth)],status_code=201)
 def create(p:Project):
     if p.template not in TEMPLATES: raise HTTPException(422,'模板不存在')
@@ -205,7 +290,7 @@ def create(p:Project):
 def detail(p:int):
     with db() as c:
         project(c,p)
-        return {'project':rows(c,'SELECT * FROM projects WHERE id=?',(p,))[0], 'tasks':rows(c,'SELECT * FROM tasks WHERE project_id=? ORDER BY id',(p,)), 'history':rows(c,'SELECT h.* FROM task_history h JOIN tasks t ON t.id=h.task_id WHERE t.project_id=? ORDER BY h.id DESC',(p,)), 'messages':rows(c,'SELECT * FROM messages WHERE project_id=? ORDER BY id',(p,)), 'events':rows(c,'SELECT * FROM events WHERE project_id=? ORDER BY id DESC LIMIT 100',(p,)), 'assets':rows(c,'SELECT id,name,size,kind,created FROM assets WHERE project_id=? ORDER BY id DESC',(p,)), 'knowledge':rows(c,"SELECT k.*,CASE WHEN r.project_id IS NULL THEN 0 ELSE 1 END AS linked FROM knowledge k LEFT JOIN refs r ON r.knowledge_id=k.id AND r.project_id=? WHERE (k.project_id=? OR k.scope='shared') AND (k.status IS NULL OR k.status='active') ORDER BY k.id DESC",(p,p))}
+        return {'project':rows(c,'SELECT * FROM projects WHERE id=?',(p,))[0], 'tasks':rows(c,'SELECT * FROM tasks WHERE project_id=? ORDER BY id',(p,)), 'history':rows(c,'SELECT h.* FROM task_history h JOIN tasks t ON t.id=h.task_id WHERE t.project_id=? ORDER BY h.id DESC',(p,)), 'messages':_project_messages(c,p), 'events':_project_events(c,p), 'assets':rows(c,'SELECT id,name,size,kind,created FROM assets WHERE project_id=? ORDER BY id DESC',(p,)), 'knowledge':rows(c,"SELECT k.*,CASE WHEN r.project_id IS NULL THEN 0 ELSE 1 END AS linked FROM knowledge k LEFT JOIN refs r ON r.knowledge_id=k.id AND r.project_id=? WHERE (k.project_id=? OR k.scope='shared') AND (k.status IS NULL OR k.status='active') ORDER BY k.id DESC",(p,p))}
 @app.post('/api/projects/{p}/messages',dependencies=[Depends(auth)])
 def message(p:int,m:Message):
     with db() as c:
