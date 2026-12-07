@@ -41,6 +41,7 @@ PROGRAM_KINDS = [
     ("测试运行异常", "tests-crash", "确认测试能被收集运行（导入路径、文件名 test_*.py）。"),
     ("程序项目没有 pytest 测试", "no-tests-project", "程序项目要写 pytest 测试。"),
     ("引用的本地文件不存在", "missing-asset", "网页引用的每个本地文件都要真实存在。"),
+    ("这些具体例子没有写成测试用例", "missing-examples", "需求里的每个具体例子都要原样写成测试用例。"),
 ]
 
 

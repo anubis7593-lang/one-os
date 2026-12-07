@@ -321,3 +321,19 @@ def test_new_project_without_entry_is_delivered_as_files(env):
     with db.db() as c:
         r = c.execute("SELECT status, deliver_url, error FROM dispatch_runs WHERE id=?", (env["rid"],)).fetchone()
     assert r["status"] == "done" and r["deliver_url"] == "" and "没有可部署的入口" in r["error"]
+
+
+def test_examples_must_become_tests(env):
+    env["plan"]["examples"] = [{"input": "add(2, 5)", "expected": "7"}]
+    def tests_without_example(ws):
+        impl(ws); add_test(ws)          # tests add(1, 2) only
+    def add_example(ws):
+        (ws / "src" / "tests" / "test_calc.py").write_text(
+            "from src.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n\ndef test_example():\n    assert add(2,5) == 7\n")
+    fake_codex(env, [tests_without_example, add_example])
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    p0 = env["calls"]["codex"][0]["prompt"]
+    assert "add(2, 5)" in p0 and "必须写成一个测试用例" in p0
+    assert "没有写成测试用例" in env["calls"]["codex"][1]["prompt"]

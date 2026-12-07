@@ -275,8 +275,10 @@ PLAN_PROMPT = """你是 ONE-OS（1号，一个自主 AI 公司系统）的总规
 {{"target": "self" 或 "new",
   "title": "不超过 20 字的任务名",
   "goal": "用 2-5 句话写清楚要达成什么（保留用户给出的关键事实、约束、文件名；去掉与实现无关的历史叙述）",
+  examples：用户需求里提到或能直接推出的具体例子（0-6 个，原样保留用户给的字符串）；没有具体行为可举例时给空列表。
   注意：执行者本来就在一个隔离副本里工作，测试、复核、发布由系统程序负责。goal 和 acceptance 里不要写“在隔离工作区做”“不动生产”“提交 diff/回滚方案/测试日志”“部门/主管/审批/部署”之类的流程要求，只写要实现的功能和可检查的结果。
   "acceptance": ["3-8 条可以被程序或读代码客观检查的验收点"],
+  "examples": [{{"input": "具体输入（原样，如用户给出的消息、参数、文件内容）", "expected": "期望的具体结果"}}],
   "notes": "可选：风险或注意事项，没有就写空字符串"}}"""
 
 
@@ -292,6 +294,11 @@ def plan(job):
         job.step("规划", "规划输出无法解析：%s" % (text or "")[:500], total, "error")
         raise EngineError("规划输出无法解析")
     p["acceptance"] = [str(a) for a in (p.get("acceptance") or [])][:8]
+    ex = []
+    for e in (p.get("examples") or [])[:6]:
+        if isinstance(e, dict) and str(e.get("input", "")).strip():
+            ex.append({"input": str(e["input"]).strip(), "expected": str(e.get("expected", "")).strip()})
+    p["examples"] = ex
     job.state["plan"] = p
     job.save()
     job.step("规划", "target=%s；%s；验收 %d 条" % (p["target"], p.get("title", ""), len(p["acceptance"])), total)
@@ -405,7 +412,11 @@ def _work_prompt(p):
                  "如果是网站，入口是 index.html，引用的本地文件都要存在。\n"
                  "3. 只在当前目录内工作。\n"
                  "4. 完成后用几句话说明做了什么、怎么使用、测试结果。" % PYTHON)
-    return "%s\n\n目标：%s\n\n验收要点：\n%s\n\n工作要求：\n%s\n" % (where, p["goal"], acc, rules)
+    ex = ""
+    if p.get("examples"):
+        ex = ("\n具体例子（每个例子都必须写成一个测试用例，输入字符串原样出现在测试代码里，并断言期望结果）：\n"
+              + "\n".join("- 输入：%s → 期望：%s" % (e["input"], e["expected"]) for e in p["examples"]) + "\n")
+    return "%s\n\n目标：%s\n\n验收要点：\n%s\n%s\n工作要求：\n%s\n" % (where, p["goal"], acc, ex, rules)
 
 
 def codex_round(job, prompt):
@@ -498,6 +509,10 @@ def verify(job, p):
         tests = [x for x in py if x.startswith("src/tests/")]
         if code and not tests:
             problems.append("改了代码（%s）但没有新增或修改任何 src/tests/ 下的测试。请补测试。" % ", ".join(code[:5]))
+        missing = _examples_not_in_tests(ws, tests, p.get("examples") or [])
+        if missing:
+            problems.append("这些具体例子没有写成测试用例（输入字符串须原样出现在 src/tests/ 的测试里并断言期望结果）：%s"
+                            % "；".join("「%s」→ %s" % (e["input"], e["expected"]) for e in missing))
         rc, failed, summary, out = run_tests(ws, _self_test_paths(ws))
         _git(ws, "clean", "-qfdx", "-e", ".deploys", "-e", "src/tests")
         base_failed = set(job.state.get("baseline_failed") or [])
@@ -539,6 +554,22 @@ def verify(job, p):
     return (not problems), problems, ev
 
 
+def _examples_not_in_tests(ws, test_files, examples):
+    """Examples whose input text does not appear in any changed test file.
+    Matching ignores whitespace and quote style, so a test may wrap or
+    re-quote the string."""
+    if not examples:
+        return []
+    norm = lambda t: re.sub(r"[\s'\"“”‘’\\]", "", t)
+    blob = ""
+    for f in test_files:
+        try:
+            blob += norm((Path(ws) / f).read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            pass
+    return [e for e in examples if norm(e["input"])[:60] not in blob]
+
+
 # ---------------------------------------------------------------- review
 
 REVIEW_PROMPT = """你是独立代码复核员。另一个 AI 按下面的目标改了代码；程序测试已经跑过。请只根据目标和验收要点判断这次改动是否真正完成。
@@ -547,6 +578,9 @@ REVIEW_PROMPT = """你是独立代码复核员。另一个 AI 按下面的目标
 
 验收要点：
 {acceptance}
+
+必须满足的具体例子：
+{examples}
 
 实现者的说明：
 {summary}
@@ -559,7 +593,7 @@ REVIEW_PROMPT = """你是独立代码复核员。另一个 AI 按下面的目标
 判断标准：
 - 改动是否真正实现了目标和每条验收要点（不是只改了表面、不是只对某个例子写特判）。
 - 是否有明显的 bug、会破坏原有功能的改动、或为了通过测试而降低原有逻辑标准的做法。
-- 测试是否真的检查了目标行为。
+- 测试是否真的检查了目标行为；每个具体例子是否都有测试、且按代码逻辑确实会得到期望结果（请对照 diff 推演）。
 - 程序验收结果里注明“改动前就已失败”的测试与本次改动无关，不得据此判不通过；只看“本次改动新增失败”。
 - 不要因为代码风格、缺少文档或你个人偏好判不通过。
 
@@ -575,6 +609,7 @@ def review(job, p, summary, ev):
         full = full[:DIFF_REVIEW_CHARS] + "\n…（diff 过长已截断，完整统计：\n%s）" % stat
     prompt = REVIEW_PROMPT.format(
         goal=p["goal"], acceptance="\n".join("- " + a for a in p["acceptance"]),
+        examples="\n".join("- 输入：%s → 期望：%s" % (e["input"], e["expected"]) for e in p.get("examples") or []) or "（无）",
         summary=(summary or "（无）")[:4000], tests=ev.get("tests") or "无测试（非程序项目）",
         diff=full)
     text, model = ask_any(job, prompt, REVIEWER_MODELS, "reviewer", 8000)
