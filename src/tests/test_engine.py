@@ -1,0 +1,207 @@
+"""Execution engine (src/engine.py), offline: Codex and the model gateway are
+faked, git/pytest/file checks are real. No tokens are spent."""
+import json
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from src import db, engine, dispatch, deploy, gateway, codex_client
+
+INSTR = "给1号加一个功能：add(a, b) 返回两数之和"
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB", tmp_path / "one.db")
+    db.init()
+    (tmp_path / "one-budget.json").write_text(json.dumps({"budget": 10_000_000, "used": 0}))
+    # a tiny fake ONE-OS source tree
+    root = tmp_path / "oneos"
+    (root / "src" / "tests").mkdir(parents=True)
+    (root / "src" / "__init__.py").write_text("")
+    (root / "src" / "tests" / "__init__.py").write_text("")
+    (root / "src" / "calc.py").write_text("def add(a, b):\n    raise NotImplementedError\n")
+    (root / "src" / "tests" / "test_old.py").write_text("def test_old():\n    assert 1 == 1\n")
+    (root / "fused").mkdir()
+    (root / "fused" / "room4_enforce.py").write_text("BUDGET = 1\n")
+    monkeypatch.setenv("ONE_OS_ROOT", str(root))
+    droot = tmp_path / "deploys"
+    droot.mkdir()
+    monkeypatch.setattr(deploy, "DEPLOY_ROOT", droot)
+    monkeypatch.setattr(engine, "PYTHON", __import__("sys").executable)
+
+    calls = {"ask": [], "codex": []}
+    plan = {"target": "self", "title": "加法", "goal": "实现 src/calc.py 的 add",
+            "acceptance": ["add(1,2)==3"], "notes": ""}
+    review_verdicts = []
+
+    def fake_ask(prompt, model=None, project_id=None, role="maker", max_tokens=1024, timeout_s=None):
+        calls["ask"].append((model, prompt))
+        if "总规划" in prompt:
+            return "```json\n%s\n```" % json.dumps(plan, ensure_ascii=False), 100
+        v = review_verdicts.pop(0) if review_verdicts else {"verdict": "pass", "problems": []}
+        return json.dumps(v, ensure_ascii=False), 50
+
+    monkeypatch.setattr(gateway, "ask", fake_ask)
+    with db.db() as c:
+        rid, pid, tpl = dispatch.create_dispatch(c, INSTR, template="自主执行", budget_tokens=200000)
+    assert tpl == "自主执行"
+    return {"rid": rid, "pid": pid, "root": root, "calls": calls, "plan": plan,
+            "review": review_verdicts, "droot": droot, "mp": monkeypatch}
+
+
+def fake_codex(env, actions):
+    """actions: list of callables(ws) applied one per Codex round."""
+    seq = list(actions)
+
+    def run_with_budget(project_id, prompt, workdir, **kw):
+        env["calls"]["codex"].append({"prompt": prompt, "resume": kw.get("resume_id")})
+        act = seq.pop(0)
+        act(Path(workdir))
+        return {"text": "done", "tool_calls": [], "changed_files": [], "elapsed_s": 1,
+                "thread_id": "11111111-2222-3333-4444-555555555555"}, 1000
+
+    env["mp"].setattr(codex_client, "run_with_budget", run_with_budget)
+
+
+def impl(ws):
+    (ws / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+
+
+def add_test(ws):
+    (ws / "src" / "tests" / "test_calc.py").write_text(
+        "from src.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+
+
+def wrong_test(ws):
+    (ws / "src" / "tests" / "test_calc.py").write_text(
+        "from src.calc import add\n\ndef test_add():\n    assert add(1, 2) == 4\n")
+
+
+def run_status(rid):
+    with db.db() as c:
+        r = c.execute("SELECT status, error, used_tokens FROM dispatch_runs WHERE id=?", (rid,)).fetchone()
+        steps = [dict(s) for s in c.execute("SELECT step, detail, status FROM dispatch_steps WHERE run_id=? ORDER BY id", (rid,))]
+    return r, steps
+
+
+def test_happy_path_delivers_candidate_patch(env):
+    fake_codex(env, [lambda ws: (impl(ws), add_test(ws))])
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    task_dir = next(env["droot"].glob("*/task-*"))
+    patch = (task_dir / "candidate.patch").read_text()
+    assert "return a + b" in patch and "test_calc.py" in patch
+    assert r["used_tokens"] == 100 + 1000 + 50
+    assert len(env["calls"]["codex"]) == 1
+
+
+def test_code_without_tests_is_sent_back_then_passes(env):
+    fake_codex(env, [impl, add_test])
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done"
+    codex = env["calls"]["codex"]
+    assert len(codex) == 2
+    assert "没有新增或修改任何 src/tests/" in codex[1]["prompt"]
+    # the second round continues the same Codex session
+    assert codex[1]["resume"] == "11111111-2222-3333-4444-555555555555"
+
+
+def test_failing_test_is_detected_by_program_not_trusted(env):
+    fake_codex(env, [lambda ws: (impl(ws), wrong_test(ws)),
+                     add_test])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "done"
+    assert "test_calc.py::test_add" in env["calls"]["codex"][1]["prompt"]
+
+
+def test_locked_file_change_is_refused(env):
+    def touch_lock(ws):
+        impl(ws); add_test(ws)
+        (ws / "fused" / "room4_enforce.py").write_text("BUDGET = 999\n")
+    def undo_lock(ws):
+        (ws / "fused" / "room4_enforce.py").write_text("BUDGET = 1\n")
+    fake_codex(env, [touch_lock, undo_lock])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "done"
+    assert "受保护文件 fused/room4_enforce.py" in env["calls"]["codex"][1]["prompt"]
+
+
+def test_review_fail_goes_back_to_codex(env):
+    env["review"].append({"verdict": "fail", "problems": ["add 没处理字符串"]})
+    fake_codex(env, [lambda ws: (impl(ws), add_test(ws)), lambda ws: None])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "done"
+    assert "add 没处理字符串" in env["calls"]["codex"][1]["prompt"]
+
+
+def test_gives_up_after_max_rounds(env):
+    env["mp"].setattr(engine, "MAX_ROUNDS", 2)
+    fake_codex(env, [lambda ws: None, lambda ws: None])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "failed" and "已做 2 轮仍未通过" in r["error"]
+
+
+def test_cancel_stops_before_next_round(env):
+    def impl_then_cancel(ws):
+        impl(ws)
+        with db.db() as c:
+            c.execute("UPDATE dispatch_runs SET status='cancelled' WHERE id=?", (env["rid"],))
+    fake_codex(env, [impl_then_cancel])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "cancelled"
+    assert len(env["calls"]["codex"]) == 1
+
+
+def test_resume_continues_from_checkpoint(env):
+    env["mp"].setattr(engine, "MAX_ROUNDS", 1)
+    fake_codex(env, [impl])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "failed"
+    # resume the same run: plan and workspace are reused, round counter continues
+    with db.db() as c:
+        dispatch.resume_dispatch(c, env["rid"], budget_tokens=300000)
+    env["mp"].setattr(engine, "MAX_ROUNDS", 3)
+    fake_codex(env, [add_test])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "done"
+    plan_calls = [a for a in env["calls"]["ask"] if "总规划" in a[1]]
+    assert len(plan_calls) == 1
+    assert "没有新增或修改任何 src/tests/" in env["calls"]["codex"][-1]["prompt"]
+
+
+def test_new_project_static_site_checks_local_refs(env):
+    env["plan"]["target"] = "new"
+    def site(ws):
+        (ws / "index.html").write_text('<link href="style.css"><script src="app.js"></script>')
+        (ws / "style.css").write_text("body{}")
+    def add_js(ws):
+        (ws / "app.js").write_text("console.log(1)")
+    fake_codex(env, [site, add_js])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "done"
+    assert "app.js" in env["calls"]["codex"][1]["prompt"]
+
+
+def test_unparseable_plan_fails_cleanly(env):
+    env["mp"].setattr(gateway, "ask", lambda *a, **k: ("我不知道", 10))
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "failed" and "规划" in r["error"]
+
+
+def test_extract_json_variants():
+    assert engine._extract_json('x {"a": {"b": 1}} y') == {"a": {"b": 1}}
+    assert engine._extract_json('```json\n{"verdict":"pass"}\n```') == {"verdict": "pass"}
+    assert engine._extract_json("no json") is None

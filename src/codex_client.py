@@ -37,13 +37,20 @@ import time
 from pathlib import Path
 
 RELAY_BASE_URL = "https://apic1.ohmycdn.com/v1"
-DEFAULT_MODEL = "openai/gpt-5.3-codex"
+# 2026-12-07: gpt-5.3-codex is not in Codex CLI 0.172's model catalog, so
+# every call ran on "fallback metadata" (the CLI says this degrades
+# performance; reasoning_output_tokens was 0 on every call). gpt-6.2-sol is
+# in the catalog (500k context) and on the relay. ALLOWED_MODELS keeps the
+# model choice to a fixed list (no arbitrary model from a prompt).
+DEFAULT_MODEL = "openai/gpt-6.2-sol"
+ALLOWED_MODELS = ("openai/gpt-6.2-sol", "openai/gpt-6.1-sol", "openai/gpt-5.5", "openai/gpt-5.3-codex")
+ALLOWED_EFFORTS = ("low", "medium", "high", "xhigh")
 CODEX_CONFIG = Path(os.getenv("ONE_CODEX_CONFIG", "/root/.codex/config.toml"))
 RELAY_ENV_FILE = Path(os.getenv("ONE_RELAY_ENV_FILE", "/root/vega-store/.env"))
 ONEOS_ENV_FILE = Path(os.getenv("ONE_CODEX_ENV_FILE", "/root/one-os/.env"))
 DEFAULT_TIMEOUT = 300
 MIN_TIMEOUT = 30
-MAX_TIMEOUT = 600
+MAX_TIMEOUT = 3600
 MAX_OUTPUT_CHARS = 200000
 ALLOWED_SANDBOXES = ("read-only", "workspace-write")
 
@@ -69,6 +76,11 @@ class CodexError(Exception):
 
 class CodexNotConfigured(CodexError):
     pass
+
+
+class CodexCancelled(CodexError):
+    """The run was cancelled (cancel_check returned True) and the Codex
+    process group was killed. Tokens used up to that point are unknown."""
 
 
 class CodexTransportError(CodexError):
@@ -241,6 +253,17 @@ def _parse_jsonl(raw):
             usage = e["usage"]
     return texts, usage, errors, finish_reason, tool_calls
 
+
+def _thread_id(raw):
+    for ln in raw.splitlines():
+        try:
+            e = json.loads(ln)
+        except Exception:
+            continue
+        if e.get("type") == "thread.started" and e.get("thread_id"):
+            return str(e["thread_id"])
+    return None
+
 def _snapshot(workdir):
     """File names (relative, capped) inside the workdir, for the
     before/after diff reported to the caller."""
@@ -282,7 +305,8 @@ def _check_prompt_transport(prompt):
     return n
 
 
-def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None):
+def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
+        resume_id=None, reasoning_effort=None, cancel_check=None):
     """Run one `codex exec` turn in a confined workdir.
 
     Returns {'exit_code', 'text', 'usage', 'changed_files', 'elapsed_s',
@@ -314,8 +338,12 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None):
     workdir = check_workdir(workdir)
     Path(workdir).mkdir(parents=True, exist_ok=True)
     use_model = model or default_model
-    if use_model != DEFAULT_MODEL:
-        raise CodexError("Codex 模型固定为 %s，不接受其他模型" % DEFAULT_MODEL)
+    if use_model not in ALLOWED_MODELS:
+        raise CodexError("Codex 模型只允许 %s，不接受 %s" % ("、".join(ALLOWED_MODELS), use_model))
+    if reasoning_effort is not None and reasoning_effort not in ALLOWED_EFFORTS:
+        raise CodexError("推理强度不合法：%s" % reasoning_effort)
+    if resume_id is not None and not re.fullmatch(r"[0-9a-fA-F-]{8,64}", str(resume_id)):
+        raise CodexError("会话 id 不合法")
     t = DEFAULT_TIMEOUT if timeout is None else int(timeout)
     t = max(MIN_TIMEOUT, min(MAX_TIMEOUT, t))
     before = _snapshot(workdir)
@@ -323,16 +351,20 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None):
     env = dict(os.environ)
     env["OHMYGPT_API_KEY"] = key
     env.pop("OPENAI_API_KEY", None)
-    cmd = [exe, "exec", "--json", "--sandbox", sandbox,
-           "--skip-git-repo-check", "-m", use_model, "-C", workdir, "-"]
+    extra = []
+    if reasoning_effort:
+        extra += ["-c", 'model_reasoning_effort="%s"' % reasoning_effort]
+    if resume_id:
+        # `codex exec resume` has no --sandbox/-C flags: sandbox comes from
+        # config, the workdir from the process cwd.
+        cmd = [exe, "exec", "resume", "--json", "--skip-git-repo-check",
+               "-m", use_model, "-c", 'sandbox_mode="%s"' % sandbox] + extra + [str(resume_id), "-"]
+    else:
+        cmd = [exe, "exec", "--json", "--sandbox", sandbox,
+               "--skip-git-repo-check", "-m", use_model] + extra + ["-C", workdir, "-"]
     started = time.time()
     try:
-        # stdin carries the prompt (no argv element holds it); encoding
-        # is pinned to UTF-8 so a CJK prompt cannot fail on a C-locale
-        # host (text=True alone would use the locale encoding).
-        r = subprocess.run(cmd, input=prompt, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace",
-                           timeout=t, env=env)
+        r = _run_killable(cmd, prompt, t, env, workdir, cancel_check)
     except subprocess.TimeoutExpired:
         raise CodexError("Codex 执行超时（%d 秒），已终止" % t)
     except OSError as e:
@@ -361,12 +393,58 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None):
             # transcript and feeds the one-line summary into the redo
             # feedback. An empty list is the plan-only signal.
             "tool_calls": _tool_calls,
+            "thread_id": _thread_id(raw) or (str(resume_id) if resume_id else None),
             # V47: the real turn end reason when the CLI reports one,
             # else "stop" (normal completion). run_with_budget logs it;
             # codex_execute saves it in the transcript. Never hard-code
             # a reason the run did not report (the old ledger wrote
             # "stop" for every call, including timeouts and errors).
             "finish_reason": _fr or "stop"}
+
+
+def _run_killable(cmd, prompt, timeout, env, cwd, cancel_check=None, poll_s=1.0):
+    """subprocess.run equivalent that can be cancelled. The child runs in
+    its own process group; on timeout or when cancel_check() returns True
+    the whole group (codex plus any shell it spawned) is killed. Before
+    this, cancelling a run only changed a DB row and the Codex process ran
+    to completion (and kept spending)."""
+    import signal
+    import tempfile
+    with tempfile.TemporaryFile() as fout, tempfile.TemporaryFile() as ferr:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=fout, stderr=ferr,
+                             env=env, cwd=cwd, start_new_session=True)
+        try:
+            p.stdin.write(prompt.encode("utf-8"))
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        deadline = time.time() + timeout
+        reason = None
+        while p.poll() is None:
+            if time.time() > deadline:
+                reason = "timeout"
+            elif cancel_check is not None:
+                try:
+                    if cancel_check():
+                        reason = "cancel"
+                except Exception:
+                    pass
+            if reason:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+                break
+            time.sleep(poll_s)
+        fout.seek(0); ferr.seek(0)
+        out = fout.read().decode("utf-8", errors="replace")
+        err = ferr.read().decode("utf-8", errors="replace")
+    if reason == "timeout":
+        raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
+    if reason == "cancel":
+        raise CodexCancelled("Codex 执行已取消（进程组已终止）")
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def _file_md5(p):
@@ -650,7 +728,7 @@ def _classify_error(fused, error_text=""):
     return "uncertain"
 
 
-def run_with_budget(project_id, prompt, workdir, sandbox="workspace-write", timeout=None):
+def run_with_budget(project_id, prompt, workdir, sandbox="workspace-write", timeout=None, **run_kwargs):
     # 统一门禁：与 gateway.ask / maf.run 共用同一道预查（gateway._precheck）：
     # 紧急停止 + 全局预算 + 项目预算，不再各入口自己写一份（审计 P9）。
     # 项目/run 下限仍由 dispatch.codex_execute 另管（40,000 token 下限）。
@@ -706,7 +784,7 @@ def run_with_budget(project_id, prompt, workdir, sandbox="workspace-write", time
         except Exception as e:
             raise CodexError("ONE-OS 预算不足或已用完：%s" % e) from None
     try:
-        out = run(prompt, workdir, sandbox=sandbox, timeout=timeout)
+        out = run(prompt, workdir, sandbox=sandbox, timeout=timeout, **run_kwargs)
     except Exception as e:
         if isinstance(e, CodexTransportError):
             # V68 item 0: execve never ran, so the relay was never

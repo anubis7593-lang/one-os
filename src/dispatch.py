@@ -10655,7 +10655,13 @@ def run_dispatch(run_id):
     cancelled / interrupted / exception). Releasing is idempotent, and
     reconcile_stale_runs does the same for runs killed by a restart."""
     try:
-        _run_dispatch_inner(run_id)
+        with db() as c:
+            _r = c.execute("SELECT template FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
+        if _r and _r["template"] == "自主执行":
+            from . import engine
+            engine.run(run_id)
+        else:
+            _run_dispatch_inner(run_id)
     finally:
         try:
             with db() as c:

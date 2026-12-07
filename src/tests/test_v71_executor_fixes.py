@@ -374,8 +374,10 @@ def test_run_result_carries_tool_calls(monkeypatch, tmp_path):
                         lambda: ("https://example.invalid", "k", codex_client.DEFAULT_MODEL))
     monkeypatch.setattr(codex_client, "binary_path", lambda: "/usr/bin/codex")
     monkeypatch.setattr(codex_client, "check_workdir", lambda w: str(w))
-    monkeypatch.setattr(codex_client.subprocess, "run", lambda *a, **k: _R())
+    # The CLI child is started through _run_killable (cancellable Popen).
+    monkeypatch.setattr(codex_client, "_run_killable", lambda *a, **k: _R())
     out = codex_client.run("do it", str(tmp_path))
+    assert out["thread_id"] == "t1"
     assert out["tool_calls"] == [{"name": "exec_command", "call_id": "c1",
                                   "arguments": "md5sum src/static/app.js",
                                   "output": "abc  src/static/app.js",

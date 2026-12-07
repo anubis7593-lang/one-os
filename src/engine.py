@@ -1,0 +1,566 @@
+"""ONE-OS execution engine (2026-12-07).
+
+One job = goal -> plan -> Codex works in a git workspace -> the PROGRAM
+verifies (tests, compile, locks, scope) -> an independent model reviews
+(binary pass/fail) -> deliver. Failures from verification or review are
+sent back into the SAME Codex session, up to MAX_ROUNDS.
+
+Why this replaces the T1-T9 document chain for real work:
+- Codex has real tools (shell, files). It reads what it needs itself, so
+  prompts stay short; the old 200k-character prompts made it stop after
+  one message (186 historical runs, none over 60 s, at most 4 tool calls).
+- A model saying "verified" is not evidence. The engine runs the tests
+  itself and compares failures against the baseline.
+- Every step is checkpointed in state.json, so a resumed run continues
+  from the last finished round instead of starting over.
+
+Two kinds of target:
+- "self": change ONE-OS itself. The workspace is a copy of ONE_OS_ROOT's
+  src/ and fused/. The result is a candidate patch + evidence; putting it
+  live is release.py's job (backup, staging test, apply, health check,
+  rollback), never this module's.
+- "new": build a new project from an empty workspace.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from .db import db
+
+TEMPLATE = "自主执行"
+TASK_TITLE = "自主执行"
+MAX_ROUNDS = int(os.getenv("ONE_ENGINE_MAX_ROUNDS", "4"))
+CODEX_TIMEOUT_S = int(os.getenv("ONE_ENGINE_CODEX_TIMEOUT", "1800"))
+TEST_TIMEOUT_S = int(os.getenv("ONE_ENGINE_TEST_TIMEOUT", "900"))
+PLANNER_MODEL = os.getenv("ONE_ENGINE_PLANNER", "anthropic/claude-opus-5-5")
+REVIEWER_MODEL = os.getenv("ONE_ENGINE_REVIEWER", "anthropic/claude-sonnet-5")
+CODER_EFFORT = os.getenv("ONE_ENGINE_EFFORT", "medium")
+PYTHON = os.getenv("ONE_ENGINE_PYTHON", "/root/one-os/.venv/bin/python")
+DIFF_REVIEW_CHARS = 60000
+
+# Files a "self" job must never touch, whatever the goal says. These are the
+# owner's locks (budget, keys, e-stop, release gate); evolution's
+# check_repair_locks additionally checks locked VALUES inside .py files.
+LOCKED_PATHS = (
+    "fused/room4_enforce.py", "fused/fused_gates.py", ".env",
+    "src/engine.py", "src/release.py",
+)
+COPY_IGNORE = shutil.ignore_patterns(
+    "__pycache__", "*.pyc", ".pytest_cache", "*.bak-*", "calls*.jsonl", "*.tar.gz")
+
+
+class EngineError(Exception):
+    pass
+
+
+class Stop(Exception):
+    """Cancelled / e-stopped / out of budget: end the run now."""
+    def __init__(self, status, msg):
+        super().__init__(msg)
+        self.status, self.msg = status, msg
+
+
+# ---------------------------------------------------------------- helpers
+
+def _root():
+    return Path(os.getenv("ONE_OS_ROOT", "/root/one-os"))
+
+
+def _deploy_root():
+    from . import deploy
+    return Path(deploy.DEPLOY_ROOT)
+
+
+def _sh(cmd, cwd, timeout=120, env=None):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def _git(ws, *args, timeout=60):
+    return _sh(["git", "-c", "user.name=ONE-OS", "-c", "user.email=one-os@localhost",
+                "-c", "core.quotepath=off"] + list(args), ws, timeout)
+
+
+def _extract_json(text):
+    """First JSON object in a model reply (tolerates ```json fences)."""
+    if not text:
+        return None
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    cands = [m.group(1)] if m else []
+    i = text.find("{")
+    if i != -1:
+        depth = 0
+        for j in range(i, len(text)):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    cands.append(text[i:j + 1])
+                    break
+    for c in cands:
+        try:
+            v = json.loads(c)
+            if isinstance(v, dict):
+                return v
+        except Exception:
+            continue
+    return None
+
+
+class Job:
+    """State of one engine run, checkpointed to <taskdir>/state.json."""
+
+    def __init__(self, run_id):
+        from . import dispatch as d
+        self.d = d
+        self.run_id = run_id
+        with db() as c:
+            run = c.execute("SELECT * FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
+            if not run:
+                raise EngineError("run %s 不存在" % run_id)
+            self.pid = run["project_id"]
+            self.instruction = run["instruction"]
+            self.budget = int(run["budget_tokens"] or 0)
+            self.spent = int(run["used_tokens"] or 0)
+            t = c.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY id LIMIT 1",
+                          (self.pid,)).fetchone()
+            if not t:
+                raise EngineError("项目 %s 没有任务" % self.pid)
+            self.tid = t["id"]
+        self.dir = _deploy_root() / str(self.pid) / ("task-%d" % self.tid)
+        self.ws = self.dir / "ws"
+        self.state_path = self.dir / "state.json"
+        self.state = {}
+        if self.state_path.is_file():
+            try:
+                self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except Exception:
+                self.state = {}
+
+    # -- bookkeeping
+    def save(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+    def step(self, name, detail="", tokens=0, status="ok"):
+        with db() as c:
+            self.d.log_step(c, self.run_id, name, str(detail)[:4000], int(tokens or 0), status)
+
+    def add_tokens(self, n):
+        n = int(n or 0)
+        if n <= 0:
+            return
+        self.spent += n
+        with db() as c:
+            c.execute("UPDATE dispatch_runs SET used_tokens=used_tokens+? WHERE id=?", (n, self.run_id))
+
+    def check_stop(self):
+        if self.d._estopped():
+            raise Stop("cancelled", "紧急停止已启用")
+        if self.d._cancelled(self.run_id):
+            raise Stop("cancelled", "用户取消")
+        if self.budget and self.spent >= self.budget:
+            raise Stop("stopped_budget", "派单预算已用完（%d/%d）" % (self.spent, self.budget))
+
+    def cancel_requested(self):
+        try:
+            return self.d._estopped() or self.d._cancelled(self.run_id)
+        except Exception:
+            return False
+
+    def write(self, name, text):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / name).write_text(text, encoding="utf-8")
+        return str(self.dir / name)
+
+
+# ---------------------------------------------------------------- planning
+
+PLAN_PROMPT = """你是 ONE-OS（1号，一个自主 AI 公司系统）的总规划。把下面的用户需求整理成一份可执行的工作单。
+
+用户需求：
+<<<
+{instruction}
+>>>
+
+判断 target：
+- "self"：需求是修改/改进 ONE-OS 自身（它的源码在 src/，Python FastAPI 后端 + src/static 前端）。
+- "new"：需求是做一个新的项目/网站/程序/文档，与 ONE-OS 自身代码无关。
+
+只输出一个 JSON 对象，不要输出别的：
+{{"target": "self" 或 "new",
+  "title": "不超过 20 字的任务名",
+  "goal": "用 2-5 句话写清楚要达成什么（保留用户给出的关键事实、约束、文件名；去掉与实现无关的历史叙述）",
+  "acceptance": ["3-8 条可以被程序或读代码客观检查的验收点"],
+  "notes": "可选：风险或注意事项，没有就写空字符串"}}"""
+
+
+def plan(job):
+    if job.state.get("plan"):
+        return job.state["plan"]
+    from . import gateway
+    job.check_stop()
+    text, total = gateway.ask(PLAN_PROMPT.format(instruction=job.instruction[:30000]),
+                              model=PLANNER_MODEL, project_id=job.pid, role="maker",
+                              max_tokens=4000)
+    job.add_tokens(total)
+    p = _extract_json(text)
+    if not p or p.get("target") not in ("self", "new") or not p.get("goal"):
+        job.step("规划", "规划输出无法解析：%s" % (text or "")[:500], total, "error")
+        raise EngineError("规划输出无法解析")
+    p["acceptance"] = [str(a) for a in (p.get("acceptance") or [])][:8]
+    job.state["plan"] = p
+    job.save()
+    job.step("规划", "target=%s；%s；验收 %d 条" % (p["target"], p.get("title", ""), len(p["acceptance"])), total)
+    return p
+
+
+# ---------------------------------------------------------------- workspace
+
+def _pytest_cmd(paths):
+    return [PYTHON, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE",
+            "--tb=short", "-o", "addopts="] + list(paths)
+
+
+def _test_env(ws):
+    env = dict(os.environ)
+    for k in ("ONE_DB", "ONE_BUDGET_FILE", "ONE_DATA_DIR", "ONE_ENABLE_AI", "OHMYGPT_API_KEY"):
+        env.pop(k, None)
+    env["ONE_OS_ROOT"] = str(ws)
+    env["ONE_FUSED_DIR"] = str(Path(ws) / "fused")
+    env["ONE_DEPLOY_ROOT"] = str(Path(ws) / ".deploys")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _failed_ids(output):
+    return sorted(set(re.findall(r"^(?:FAILED|ERROR) (\S+)", output, re.M)))
+
+
+def _summary_line(output):
+    lines = [l for l in output.strip().splitlines() if re.search(r"\d+ (passed|failed|error)", l)]
+    return lines[-1].strip("= ") if lines else (output.strip().splitlines() or ["(无输出)"])[-1]
+
+
+def run_tests(ws, paths):
+    """Run pytest in the workspace with a temp DB/budget (conftest) and the
+    workspace as ONE_OS_ROOT. Returns (rc, failed_ids, summary, output)."""
+    try:
+        rc, out = _sh(_pytest_cmd(paths), ws, TEST_TIMEOUT_S, env=_test_env(ws))
+    except subprocess.TimeoutExpired:
+        return 1, ["<timeout>"], "测试超时（%d 秒）" % TEST_TIMEOUT_S, ""
+    return rc, _failed_ids(out), _summary_line(out), out
+
+
+def _self_test_paths(ws):
+    return [p for p in ("src/tests",) if (Path(ws) / p).is_dir()]
+
+
+def prepare_workspace(job, p):
+    if job.state.get("ws_ready"):
+        return
+    if job.ws.exists():
+        shutil.rmtree(job.ws)
+    job.ws.mkdir(parents=True)
+    if p["target"] == "self":
+        root = _root()
+        for sub in ("src", "fused"):
+            if (root / sub).is_dir():
+                shutil.copytree(root / sub, job.ws / sub, ignore=COPY_IGNORE)
+    (job.ws / ".gitignore").write_text(
+        "__pycache__/\n*.pyc\n.pytest_cache/\n.deploys/\n", encoding="utf-8")
+    _git(job.ws, "init", "-q")
+    _git(job.ws, "add", "-A")
+    rc, out = _git(job.ws, "commit", "-q", "--allow-empty", "-m", "baseline")
+    if rc != 0:
+        raise EngineError("工作区初始化失败：%s" % out[-300:])
+    _, head = _git(job.ws, "rev-parse", "HEAD")
+    job.state["baseline_commit"] = head.strip()
+    if p["target"] == "self":
+        # Baseline failures: tests that already fail before any change are
+        # not blamed on the candidate. Cached per source tree hash.
+        _, tree = _git(job.ws, "rev-parse", "HEAD^{tree}")
+        cache = _deploy_root() / ".engine-cache" / ("baseline-%s.json" % tree.strip())
+        if cache.is_file():
+            base = json.loads(cache.read_text(encoding="utf-8"))
+        else:
+            rc, failed, summary, _ = run_tests(job.ws, _self_test_paths(job.ws))
+            base = {"failed": failed, "summary": summary}
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
+            _git(job.ws, "clean", "-qfdx", "-e", ".deploys")
+        job.state["baseline_failed"] = base["failed"]
+        job.step("准备工作区", "1号源码副本；基线测试：%s（已有失败 %d 个，不计入本任务）"
+                 % (base["summary"], len(base["failed"])))
+    else:
+        job.state["baseline_failed"] = []
+        job.step("准备工作区", "新项目空工作区")
+    job.state["ws_ready"] = True
+    job.save()
+
+
+# ---------------------------------------------------------------- Codex
+
+def _work_prompt(p):
+    acc = "\n".join("- " + a for a in p["acceptance"]) or "- （无）"
+    if p["target"] == "self":
+        where = ("你在 ONE-OS（1号）源码的一个副本里工作（当前目录，git 管理）。"
+                 "src/ 是 Python FastAPI 后端，src/static/ 是前端，src/tests/ 是 pytest 测试。")
+        rules = ("1. 先读相关代码，找到根因，做通用的实现或修复，不要为某个具体例子写特判，不要为了通过测试降低原有逻辑的标准。\n"
+                 "2. 为改动补充或更新 src/tests/ 下的 pytest 测试，测试要能在改动前失败、改动后通过。\n"
+                 "3. 用 `%s -m pytest -q src/tests/<相关测试文件>` 运行测试；失败就继续修，直到通过。\n"
+                 "4. 不得修改预算、密钥、急停、权限、发布门相关的代码和文件（fused/room4_enforce.py、fused/fused_gates.py、.env 等）；只在当前目录内工作。\n"
+                 "5. 完成后用几句话说明：根因/做法、改了哪些文件、测试结果。" % PYTHON)
+    else:
+        where = "你在一个新项目的空工作区里工作（当前目录，git 管理）。"
+        rules = ("1. 做出完整可用的成品，不要留占位符或 TODO。\n"
+                 "2. 如果是程序，写 pytest 测试（放在 tests/ 下）并用 `%s -m pytest -q` 运行到通过；"
+                 "如果是网站，入口是 index.html，引用的本地文件都要存在。\n"
+                 "3. 只在当前目录内工作。\n"
+                 "4. 完成后用几句话说明做了什么、怎么使用、测试结果。" % PYTHON)
+    return "%s\n\n目标：%s\n\n验收要点：\n%s\n\n工作要求：\n%s\n" % (where, p["goal"], acc, rules)
+
+
+def codex_round(job, prompt):
+    from . import codex_client
+    job.check_stop()
+    out, total = codex_client.run_with_budget(
+        job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S,
+        resume_id=job.state.get("thread_id"), reasoning_effort=CODER_EFFORT,
+        cancel_check=job.cancel_requested)
+    job.add_tokens(total)
+    if out.get("thread_id"):
+        job.state["thread_id"] = out["thread_id"]
+    calls = out.get("tool_calls") or []
+    rnd = job.state.get("round", 0)
+    job.write("codex-r%d.txt" % rnd, "%s\n\n工具调用 %d 次：\n%s" % (
+        out.get("text", ""), len(calls),
+        "\n".join("- %s: %s -> exit %s" % (c["name"], c["arguments"][:300], c.get("exit_code"))
+                  for c in calls)))
+    job.step("Codex 第 %d 轮" % rnd, "耗时 %ss，工具调用 %d 次，改动 %d 个文件" % (
+        out.get("elapsed_s"), len(calls), len(out.get("changed_files") or [])), total)
+    return out
+
+
+# ---------------------------------------------------------------- verification
+
+def _changed_files(ws, base):
+    _git(ws, "add", "-A")
+    _, out = _git(ws, "diff", "--cached", "--name-status", base)
+    files = []
+    for ln in out.splitlines():
+        parts = ln.split("\t")
+        if len(parts) >= 2:
+            files.append((parts[0][0], parts[-1]))
+    return files
+
+
+def _diff(ws, base):
+    _git(ws, "add", "-A")
+    _, out = _git(ws, "diff", "--cached", "--stat", base)
+    _, full = _git(ws, "diff", "--cached", base)
+    return out, full
+
+
+def verify(job, p):
+    """Program checks. Returns (ok, problems, evidence)."""
+    ws, base = job.ws, job.state["baseline_commit"]
+    problems, ev = [], {}
+    changed = [f for f in _changed_files(ws, base) if not f[1].startswith(".deploys/")]
+    ev["changed"] = ["%s %s" % f for f in changed]
+    if not changed:
+        return False, ["没有任何文件改动。目标还没有实现，请直接修改文件。"], ev
+    for _, path in changed:
+        if any(path == lp or path.startswith(lp.rstrip("/") + "/") for lp in LOCKED_PATHS):
+            problems.append("改动了受保护文件 %s（预算/密钥/急停/权限/发布门），必须撤销这处改动。" % path)
+    py = [path for st, path in changed if st != "D" and path.endswith(".py")]
+    for path in py:
+        try:
+            compile((ws / path).read_bytes(), path, "exec")
+        except (SyntaxError, ValueError) as e:
+            problems.append("语法错误：%s：%s" % (path, str(e)[:300]))
+    if p["target"] == "self":
+        from . import evolution
+        base_dir = job.dir / ".base"
+        if not base_dir.exists():
+            _git(ws, "worktree", "add", "-q", "--detach", str(base_dir), base)
+        locks = evolution.check_repair_locks(base_dir, ws)
+        for v in (locks.get("violations") or [])[:10]:
+            problems.append("触及安全锁 %s：%s:%s %s" % (v.get("rule"), v.get("file"), v.get("line"), v.get("detail")))
+        code = [x for x in py if not x.startswith("src/tests/")]
+        tests = [x for x in py if x.startswith("src/tests/")]
+        if code and not tests:
+            problems.append("改了代码（%s）但没有新增或修改任何 src/tests/ 下的测试。请补测试。" % ", ".join(code[:5]))
+        rc, failed, summary, out = run_tests(ws, _self_test_paths(ws))
+        _git(ws, "clean", "-qfdx", "-e", ".deploys", "-e", "src/tests")
+        new_fail = [f for f in failed if f not in set(job.state.get("baseline_failed") or [])]
+        ev["tests"] = summary
+        ev["new_failures"] = new_fail
+        job.write("tests-r%d.txt" % job.state.get("round", 0), out[-200000:])
+        if new_fail:
+            tail = out[-6000:]
+            problems.append("全量测试出现新的失败（改动前不失败）：%s\n测试输出末尾：\n%s" % (
+                ", ".join(new_fail[:20]), tail))
+        if not failed and rc not in (0, 5):
+            problems.append("测试运行异常（退出码 %d）：%s" % (rc, out[-3000:]))
+    else:
+        files = [path for st, path in changed if st != "D"]
+        has_tests = any(re.search(r"(^|/)tests?/|test_.*\.py$", f) for f in files)
+        if any(f.endswith(".py") for f in files):
+            if not has_tests:
+                problems.append("程序项目没有 pytest 测试。请在 tests/ 下补测试并运行通过。")
+            else:
+                rc, failed, summary, out = run_tests(ws, [])
+                ev["tests"] = summary
+                job.write("tests-r%d.txt" % job.state.get("round", 0), out[-200000:])
+                if rc != 0:
+                    problems.append("测试未通过：%s\n%s" % (summary, out[-6000:]))
+        htmls = [f for f in files if f.endswith(".html")]
+        for h in htmls:
+            text = (ws / h).read_text(encoding="utf-8", errors="ignore")
+            for ref in re.findall(r'(?:src|href)=["\']([^"\'#?]+)', text):
+                if re.match(r"^(https?:|//|mailto:|data:|tel:|javascript:)", ref):
+                    continue
+                if not (ws / Path(h).parent / ref).exists():
+                    problems.append("%s 引用的本地文件不存在：%s" % (h, ref))
+    return (not problems), problems, ev
+
+
+# ---------------------------------------------------------------- review
+
+REVIEW_PROMPT = """你是独立代码复核员。另一个 AI 按下面的目标改了代码；程序测试已经跑过。请只根据目标和验收要点判断这次改动是否真正完成。
+
+目标：{goal}
+
+验收要点：
+{acceptance}
+
+实现者的说明：
+{summary}
+
+程序验收结果：{tests}
+
+改动（git diff）：
+{diff}
+
+判断标准：
+- 改动是否真正实现了目标和每条验收要点（不是只改了表面、不是只对某个例子写特判）。
+- 是否有明显的 bug、会破坏原有功能的改动、或为了通过测试而降低原有逻辑标准的做法。
+- 测试是否真的检查了目标行为。
+- 不要因为代码风格、缺少文档或你个人偏好判不通过。
+
+只输出一个 JSON 对象：
+{{"verdict": "pass" 或 "fail", "problems": ["不通过时，每条写清楚：哪个文件哪里、什么问题、应该怎么改"]}}"""
+
+
+def review(job, p, summary, ev):
+    from . import gateway
+    job.check_stop()
+    stat, full = _diff(job.ws, job.state["baseline_commit"])
+    if len(full) > DIFF_REVIEW_CHARS:
+        full = full[:DIFF_REVIEW_CHARS] + "\n…（diff 过长已截断，完整统计：\n%s）" % stat
+    prompt = REVIEW_PROMPT.format(
+        goal=p["goal"], acceptance="\n".join("- " + a for a in p["acceptance"]),
+        summary=(summary or "（无）")[:4000], tests=ev.get("tests") or "无测试（非程序项目）",
+        diff=full)
+    text, total = gateway.ask(prompt, model=REVIEWER_MODEL, project_id=job.pid,
+                              role="reviewer", max_tokens=4000)
+    job.add_tokens(total)
+    v = _extract_json(text) or {}
+    verdict = str(v.get("verdict", "")).lower()
+    problems = [str(x) for x in (v.get("problems") or [])][:10]
+    if verdict not in ("pass", "fail"):
+        verdict, problems = "fail", ["复核输出无法解析：%s" % (text or "")[:300]]
+    job.write("review-r%d.json" % job.state.get("round", 0),
+              json.dumps({"verdict": verdict, "problems": problems, "raw": text}, ensure_ascii=False, indent=1))
+    job.step("独立复核 第 %d 轮" % job.state.get("round", 0),
+             "%s；%s" % (verdict, "；".join(problems)[:1500]), total, "ok" if verdict == "pass" else "error")
+    return verdict == "pass", problems
+
+
+# ---------------------------------------------------------------- finish
+
+def _set_task(job, status, result):
+    with db() as c:
+        c.execute("UPDATE tasks SET status=?, result=? WHERE id=?", (status, result[:4000], job.tid))
+
+
+def _finish(job, status, error="", deliver_url=""):
+    with db() as c:
+        c.execute("UPDATE dispatch_runs SET status=?, error=?, deliver_url=?, finished=CURRENT_TIMESTAMP "
+                  "WHERE id=? AND status='running'", (status, error[:2000], deliver_url, job.run_id))
+        from .workflow import event
+        event(c, job.pid, "执行引擎结束：%s %s" % (status, error[:200]))
+
+
+def deliver(job, p, summary, ev):
+    stat, full = _diff(job.ws, job.state["baseline_commit"])
+    patch = job.write("candidate.patch", full)
+    report = ("# %s\n\n目标：%s\n\n## 验收要点\n%s\n\n## 实现说明\n%s\n\n## 程序验收\n测试：%s\n改动：\n```\n%s\n```\n"
+              % (p.get("title", ""), p["goal"], "\n".join("- " + a for a in p["acceptance"]),
+                 summary, ev.get("tests") or "（无）", stat))
+    job.write("report.md", report)
+    if p["target"] == "self":
+        result = "候选改动已通过程序验收与独立复核，等待发布：%s" % patch
+        _set_task(job, "done", result)
+        job.step("交付", result)
+        _finish(job, "done", "", "")
+    else:
+        result = "成品已完成：%s" % job.ws
+        _set_task(job, "done", result)
+        job.step("交付", result)
+        _finish(job, "done", "", "")
+
+
+# ---------------------------------------------------------------- main loop
+
+def run(run_id):
+    job = Job(run_id)
+    try:
+        _set_task(job, "running", "")
+        p = plan(job)
+        prepare_workspace(job, p)
+        feedback = job.state.get("pending_feedback")
+        while True:
+            rnd = job.state.get("round", 0) + 1
+            if rnd > MAX_ROUNDS:
+                raise EngineError("已做 %d 轮仍未通过，最后的问题：%s" % (
+                    MAX_ROUNDS, "；".join(job.state.get("last_problems") or [])[:1500]))
+            job.state["round"] = rnd
+            job.save()
+            if feedback:
+                prompt = ("上一轮的结果没有通过验收，问题如下：\n\n%s\n\n请修复这些问题，重新运行相关测试，完成后简要说明。"
+                          % "\n\n".join("%d. %s" % (i + 1, x) for i, x in enumerate(feedback)))
+            else:
+                prompt = _work_prompt(p)
+            out = codex_round(job, prompt)
+            summary = out.get("text", "")
+            ok, problems, ev = verify(job, p)
+            job.step("程序验收 第 %d 轮" % rnd, "通过" if ok else "；".join(problems)[:1500],
+                     0, "ok" if ok else "error")
+            if ok:
+                ok, problems = review(job, p, summary, ev)
+            if ok:
+                deliver(job, p, summary, ev)
+                return
+            feedback = problems
+            job.state["pending_feedback"] = problems
+            job.state["last_problems"] = problems
+            job.save()
+    except Stop as s:
+        job.step("停止", s.msg, 0, "error")
+        _set_task(job, "blocked", s.msg)
+        _finish(job, s.status, s.msg)
+    except Exception as e:
+        msg = "%s: %s" % (type(e).__name__, e)
+        job.step("失败", msg, 0, "error")
+        _set_task(job, "blocked", msg)
+        _finish(job, "failed", msg)

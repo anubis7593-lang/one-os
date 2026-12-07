@@ -22,6 +22,9 @@ TEMPLATES={
     # delivery is the report file, not a code deploy (see
     # dispatch.run_dispatch's 独立诊断 branch).
     '独立诊断': [('strategy','失败根因诊断报告')],
+    # 2026-12-07: execution engine (src/engine.py). One task; the engine
+    # plans, has Codex do the work, verifies by program, reviews, delivers.
+    '自主执行': [('tech','自主执行')],
 }
 def event(c,p,body): c.execute('INSERT INTO events(project_id,body) VALUES (?,?)',(p,body))
 def director_of(dept):
