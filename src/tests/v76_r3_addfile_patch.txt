@@ -1,0 +1,72 @@
+*** Begin Patch
+*** Add File: src/tests/test_live_page_v69_mechanism.py
++from pathlib import Path
++
++
++def _read_app_js() -> str:
++    return Path("src/static/app.js").read_text(encoding="utf-8")
++
++
++def test_tc1_progressive_render_after_detail_before_last_await():
++    src = _read_app_js()
++    detail_idx = src.index("const p=selected,d=p?await api('/projects/'+p):null;")
++    first_render_idx = src.index("detail=d;if(ticket!==sequence)return;render();")
++    last_await_idx = src.rindex("iterData=await api('/iter/runs').catch(()=>null);")
++    assert detail_idx < first_render_idx < last_await_idx
++
++
++def test_tc2_interval_exists_once_and_is_30s_direct_load():
++    src = _read_app_js()
++    assert src.count("setInterval(load, 30000)") == 1
++
++
++def test_tc3_render_keeps_eight_pages_and_panel_functions_present():
++    src = _read_app_js()
++    assert "const pages=['总览','项目中心','任务调度','组织管理','知识经验','资源中心','系统设置','系统迭代'];" in src
++    assert "m.append(hero(),homeProjects(),charts(),chat())" in src
++    assert "add(m,p,dispatchPanel(),deployPanel(),chat())" in src
++    assert "m.append(taskList(),switchboardPanel(),pendingPanel())" in src
++    assert "m.append(org(),recruitPanel(),perfPanel())" in src
++    assert "m.append(knowledgeList())" in src
++    assert "add(m,resources(),n8nPanel(),codexPanel(),assetList(),costs())" in src
++    assert "m.append(iterations())" in src
++    assert "else m.append(settings())" in src
++    for fn_name in [
++        "function hero()",
++        "function homeProjects()",
++        "function charts()",
++        "function chat()",
++        "function dispatchPanel()",
++        "function deployPanel()",
++        "function taskList()",
++        "function switchboardPanel()",
++        "function pendingPanel()",
++        "function org()",
++        "function recruitPanel()",
++        "function perfPanel()",
++        "function knowledgeList()",
++        "function resources()",
++        "function n8nPanel()",
++        "function codexPanel()",
++        "function assetList()",
++        "function costs()",
++        "function iterations()",
++        "function settings()",
++    ]:
++        assert fn_name in src
++
++
++def test_tc4_final_ticket_guard_before_tail_render_and_direct_interval_callback():
++    src = _read_app_js()
++    assert "if(ticket!==sequence)return;render()}catch(e){toast(e.message)}}" in src
++    assert src.count("setInterval(load, 30000)") == 1
++
++
++def test_tc5_non_critical_calls_keep_catch_null_except_overview_and_detail():
++    src = _read_app_js()
++    assert "const o=await api('/overview');" in src
++    assert "const p=selected,d=p?await api('/projects/'+p):null;" in src
++    catch_count = src.count(".catch(()=>null)")
++    assert catch_count >= 20
++
+*** End Patch

@@ -1,0 +1,40 @@
+# run 100 续跑步骤摘录（dispatch_steps，run_id=100，id 1315–1322）
+# 来源：生产库 /root/one-os/data/one.db，live 查询（2026-12-06 03:5x CST）
+# 时间均为 UTC（= CST − 8 小时）。detail 全文照录，未改动。
+# 对照：OBS-RUN100-RESUME-20261206.md；三笔超时预留见 RUN100-RESUME-RESERVATIONS.txt。
+# 注意：r2（step 1321）提交后无任何审核步骤——预算门在审核循环入口即拦住（step 1322）。
+
+[1315] 2026-12-05 18:03:36 UTC | 理解指令 | 0 token | ok
+  模板 功能上线，项目 #104
+
+[1316] 2026-12-05 18:03:36 UTC | 派单 | 0 token | ok
+  需求与验收标准 → strategy（产品主管）
+
+[1317] 2026-12-05 18:18:40 UTC | 执行失败 | 0 token | error
+  需求与验收标准（第 1 次）：MAF 编排失败；未自动重试：("<class 'agent_framework_openai._chat_completion_client.OpenAIChatCompletionClient'> service failed to complete the prompt: Request timed out.", APITimeoutError('Request timed out.'))（v83：已用尽 2 次不计振超时重试）
+  注：第一次执行共三次 MAF sequential 调用各超时一次（18:03 初次、18:08 重试 1、18:13 重试 2），各留一笔 116,416 预留，合计 349,248，metered 均为 0。
+
+[1318] 2026-12-05 18:26:14 UTC | 执行 | 81882 token | ok
+  需求与验收标准：MAF sequential 已执行（run_id maf-sequential-df4a2b38，81882 Token）
+  产物：ref/RUN100-RESUME-R1-ANALYST.txt（续跑 r1 文档）+ ref/RUN100-RESUME-R1-REVIEWER.txt（复核）
+
+[1319] 2026-12-05 18:26:52 UTC | 审核 | 9071 token | ok
+  dept 阶段 pass（市场研究主管）：需求与验收标准文档结构完整，含五项现象、实现计划、TC复述及整体标准，附录引用核对清晰。
+
+[1320] 2026-12-05 18:26:55 UTC | 审核 | 8768 token | ok
+  quality 阶段 fail（代码审核主管）：缺少TC3-2a与TC3-2b；门禁求值顺序未核实；TC数量自查有误。
+  注：这是 r1 的三项真短板（不是门禁误判）。T1 门禁本身没有拦 r1——提交成功、进入 dept/quality 审核。
+
+[1321] 2026-12-05 18:31:34 UTC | 执行 | 70944 token | ok
+  需求与验收标准：MAF sequential 已执行（run_id maf-sequential-f9cb5897，70944 Token）
+  产物：ref/RUN100-RESUME-R2-ANALYST.txt（续跑 r2 重做文档）+ ref/RUN100-RESUME-R2-REVIEWER.txt（MAF 内审）
+  注：r2 文档只作证据、不作基线——它已提交但未经驱动 dept/quality 审核。
+
+[1322] 2026-12-05 18:31:34 UTC | 预算停止 | 0 token | stopped
+  审核环节预算已用完（已用 519913 / 上限 500000）
+  注：门禁计数 519,913 = 续跑步骤 170,665 + 三笔超时预留 349,248；run 行只记 383,659（原已用 212,994 + 续跑步骤 170,665，不含预留）。
+
+# 合计核对
+# 续跑步骤：81,882 + 9,071 + 8,768 + 70,944 = 170,665
+# run 行：212,994（原已用）+ 170,665 = 383,659
+# 生产表移动：18,713,570 − 18,193,657（01:41）= 519,913 = 170,665 + 349,248

@@ -1,0 +1,4 @@
+{"type": "thread.started", "thread_id": "test-thread"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "msg-2", "type": "agent_message", "text": "我先按你给的“第 1 轮”要求落盘：只改 `src/static/app.js`，实现渐进渲染 + 30 秒自动刷新 + 末尾最终票据检查，并给出 grep 自证。", "status": "completed"}}
+{"type": "turn.completed", "usage": {"input_tokens": 20302, "output_tokens": 57}}

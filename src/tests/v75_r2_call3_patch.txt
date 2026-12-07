@@ -1,0 +1,5 @@
+*** Begin Patch
+*** Update File: src/static/app.js
+@@ line 140 anchor $('new').onclick=newProject;$('upload').
++$('new').onclick=newProject;$('upload').onclick=upload;$('newknowledge').onclick=newKnowledge;$('refresh').onclick=load;$('cancel').onclick=()=>$('dialog').close();$('token').onclick=()=>modal('访问设置',`<div class="card"><div class="line"><label>OpenAI API Key</label><input id="tok" placeholder="sk-..." value="${token||''}"></div><div class="line"><label>Base URL</label><input id="base" placeholder="https://api.openai.com/v1" value="${baseUrl||''}"></div><div class="line"><label>Model</label><input id="model" value="${modelName||'gpt-4.1-mini'}"></div><div style="margin-top:10px"><button id="saveToken">保存</button></div><div class="muted" style="margin-top:8px">保存后将调用后端 /settings/token 写入本机配置</div></div>`);window.addEventListener('click',e=>{if(e.target===$('dialog'))$('dialog').close()});load();setInterval(load,30000);
+*** End Patch

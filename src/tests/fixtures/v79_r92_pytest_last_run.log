@@ -1,0 +1,24 @@
+........................................................................ [ 17%]
+........................................................................ [ 35%]
+........................................................................ [ 53%]
+........................................................................ [ 71%]
+........................................................................ [ 88%]
+........................................FFFFF                            [100%]
+=================================== FAILURES ===================================
+E   FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+/usr/lib/python3.12/pathlib.py:1015: FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+E   FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+/usr/lib/python3.12/pathlib.py:1015: FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+E   FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+/usr/lib/python3.12/pathlib.py:1015: FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+E   FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+/usr/lib/python3.12/pathlib.py:1015: FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+E   FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+/usr/lib/python3.12/pathlib.py:1015: FileNotFoundError: [Errno 2] No such file or directory: '/root/one-os/deploys/96/static/app.js'
+=========================== short test summary info ============================
+FAILED test_live_page_app_js.py::test_tc1_progressive_render_after_detail_before_remaining_awaits
+FAILED test_live_page_app_js.py::test_tc2_interval_load_30000_exists_once - F...
+FAILED test_live_page_app_js.py::test_tc3_render_keeps_eight_pages_and_panel_calls_defined
+FAILED test_live_page_app_js.py::test_tc4_final_ticket_guard_before_final_render_and_interval_uses_load
+FAILED test_live_page_app_js.py::test_tc5_noncritical_calls_keep_catch_null_except_overview_and_project_detail
+5 failed, 400 passed in 17.64s

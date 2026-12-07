@@ -1,0 +1,3 @@
+Codex transcript（finish_reason=stop，elapsed_s=3.0，exit_code=0）
+
+先落盘第 1 轮要求：我将只改 `src/static/app.js`，完成机制改动并做源码级自证（不做测试与 `DESIGN.md`）。

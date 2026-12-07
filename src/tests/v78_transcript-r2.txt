@@ -1,0 +1,7 @@
+Codex transcript（finish_reason=stop，elapsed_s=7.4，exit_code=0）
+
+先按本轮要求落测试文件，并先核验第1轮 `app.js` 改动是否已在场。接着只新增 `src/tests/` 下 TC1–TC5 源码断言测试，不改实现。
+
+检测到第1轮改动未落盘（`app.js` 仍是原始 md5）。按重做规则，本轮需补做第1轮机制改动，先打补丁到 `app.js`。
+
+本轮无法进入“只写测试”，因为实测命中你定义的 **presence-check 形态**：`src/static/app.js` 仍是基线 md5 `831b446b6eadb733cceb50c4e2916be0`，第1轮机制改动未在场。按指令“收到实现未写入目标文件时，本轮重做上一轮未完成单元，不得跳到下一单元”，我需要先把第1轮 `app.js` 改动补落盘后，下一轮再做 TC1–TC5 测试文件。

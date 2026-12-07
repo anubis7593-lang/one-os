@@ -1,0 +1,123 @@
+Codex 工具调用（本轮，共 2 次）
+1. exec_command（item_2）
+   参数：/bin/bash -lc 'cd /root/one-os/deploys/96/task-836 && md5sum src/static/app.js && ls -la src && ls -la src/tests 2>/dev/null || true'
+   结果：9e2329eda8b545e1b033a6f3953a3e79  src/static/app.js
+total 12
+drwxr-sr-x 3 root nogroup 4096 Dec  5 02:28 .
+drwxr-sr-x 8 root nogroup 4096 Dec  5 02:29 ..
+drwxr-sr-x 2 root nogroup 4096 Dec  5 02:28 static
+
+   exit 0
+2. exec_command（item_4）
+   参数：/bin/bash -lc "cd /root/one-os/deploys/96/task-836 && mkdir -p src/tests && cat > src/tests/test_live_page_app_js.py <<'PY'
+from pathlib import Path
+
+
+APP_JS = Path(__file__).resolve().parents[1] / 'static' / 'app.js'
+
+
+def _src() -> str:
+    return APP_JS.read_text(encoding='utf-8')
+
+
+def test_tc1_progressive_render_after_detail_before_remaining_awaits():
+    src = _src()
+    detail_fetch = \"const p=selected,d=p?await api('/projects/'+p):null;\"
+    detail_assign = \"detail=d;if(ticket"'!==sequence)return;render();"
+    after_last = "estopData=await api('"'/automation/emergency-stop').catch(()=>null);\"
+    assert detail_fetch in src
+    assert detail_assign in src
+    assert after_last in src
+    assert src.index(detail_fetch) < src.index(detail_assign) < src.index(after_last)
+
+
+def test_tc2_interval_load_30000_exists_once():
+    src = _src()
+    needle = 'setInterval(load,30000);'
+    assert needle in src
+    assert src.count(needle) == 1
+
+
+def test_tc3_render_keeps_eight_pages_and_panel_calls_defined():
+    src = _src()
+    pages = \"const pages=['总览','项目中心','任务调度','组织管理','知识经验','资源中心','系统设置','系统迭代'];\"
+    assert pages in src
+    render_refs = [
+        'hero()', 'homeProjects()', 'charts()', 'chat()',
+        'dispatchPanel()', 'deployPanel()', 'taskList()', 'switchboardPanel()',
+        'pendingPanel()', 'org()', 'recruitPanel()', 'perfPanel()',
+        'knowledgeList()', 'resources()', 'n8nPanel()', 'codexPanel()',
+        'assetList()', 'costs()', 'iterations()', 'settings()'
+    ]
+    for ref in render_refs:
+        assert ref in src
+    func_defs = [
+        'function hero(', 'function homeProjects(', 'function charts(', 'function chat(',
+        'function dispatchPanel(', 'function deployPanel(', 'function taskList(', 'function switchboardPanel(',
+        'function pendingPanel(', 'function org(', 'function recruitPanel(', 'function perfPanel(',
+        'function knowledgeList(', 'function resources(', 'function n8nPanel(', 'function codexPanel(',
+        'function assetList(', 'function costs(', 'function iterations(', 'function settings('
+    ]
+    for fn in func_defs:
+        assert fn in src
+
+
+def test_tc4_final_ticket_guard_before_final_render_and_interval_uses_load():
+    src = _src()
+    tail = \"if(ticket"'!==sequence)return;render()}catch(e){if(ticket===sequence)toast(e.message)}}"
+    assert tail in src
+    assert '"'setInterval(load,30000);' in src
+
+
+def test_tc5_noncritical_calls_keep_catch_null_except_overview_and_project_detail():
+    src = _src()
+    assert \"const o=await api('/overview');\" in src
+    assert \"await api('/overview').catch(()=>null)\" not in src
+    assert \"d=p?await api('/projects/'+p):null\" in src
+    assert \"await api('/projects/'+p).catch(()=>null)\" not in src
+
+    required_catches = [
+        \"await api('/stats/costs').catch(()=>null)\",
+        \"await api('/models').catch(()=>null)\",
+        \"await api('/n8n/status').catch(()=>null)\",
+        \"await api('/codex/status').catch(()=>null)\",
+        \"await api('/maf/status').catch(()=>null)\",
+        \"await api('/org/performance').catch(()=>null)\",
+        \"await api('/switchboard/items').catch(()=>null)\",
+        \"await api('/recruit/overview').catch(()=>null)\",
+        \"await api('/org/hierarchy').catch(()=>null)\",
+        \"await api('/dispatch/runs').catch(()=>null)\",
+        \"await api('/occupancy').catch(()=>null)\",
+        \"await api('/evolution/overview').catch(()=>null)\",
+        \"await api('/pending-tasks').catch(()=>null)\",
+        \"await api('/iterations').catch(()=>null)\",
+        \"await api('/automation/emergency-stop').catch(()=>null)\",
+        \"await api("'`/n8n/workflows?project_id=${p}`).catch(()=>null)",
+        "await api('"'/n8n/templates').catch(()=>null)\",
+        \"await api("'`/n8n/events?project_id=${p}`).catch(()=>null)",
+    ]
+    for call in required_catches:
+        assert call in src
+
+    guarded_nullable = [
+        "deploysData=p?await api(`/projects/${p}/deploys`).catch(()=>null):null",
+        "projectBudgetData=p?await api('"'/projects/'+p+'/budget').catch(()=>null):null\",
+        \"autoRunsData=p?await api('/automation/runs?project_id='+p).catch(()=>null):null\",
+    ]
+    for call in guarded_nullable:
+        assert call in src
+PY
+
+ls -la src/tests && md5sum src/static/app.js && rg -n \"def test_tc\" src/tests/test_live_page_app_js.py"
+   结果：total 16
+drwxr-sr-x 2 root nogroup 4096 Dec  5 02:29 .
+drwxr-sr-x 4 root nogroup 4096 Dec  5 02:29 ..
+-rw-r--r-- 1 root nogroup 4145 Dec  5 02:29 test_live_page_app_js.py
+9e2329eda8b545e1b033a6f3953a3e79  src/static/app.js
+11:def test_tc1_progressive_render_after_detail_before_remaining_awaits():
+22:def test_tc2_interval_load_30000_exists_once():
+29:def test_tc3_render_keeps_eight_pages_and_panel_calls_defined():
+53:def test_tc4_final_ticket_guard_before_final_render_and_interval_uses_load():
+60:def test_tc5_noncritical_calls_keep_catch_null_except_overview_and_project_detail():
+
+   exit 0

@@ -1,0 +1,978 @@
+{
+  "batch_id": "lesson-sync-20261205-first",
+  "counts": {
+    "guarded": 17,
+    "partial": 8,
+    "record_only": 35,
+    "total": 60
+  },
+  "generated": "2026-12-06T03:17:00+08:00",
+  "manifest_version": 1,
+  "notes": [
+    "DRY-RUN ONLY: 0 rows written to production. Lesson records are NEW artifacts; the knowledge table's 78 version summaries are NOT lesson records.",
+    "Guard status: GUARDED = named test exists in the production regression suite (exact recurrence is blocked); PARTIAL = part guarded, named gap remains; RECORD-ONLY = record only, no durable memory (recurrence still needs re-investigation).",
+    "Desensitized: no chat verbatim, no transcript verbatim, no keys/credentials, no phone numbers, no reservation ids (omitted; amounts + status only), no coordinator session ids, no Muse VM internal paths.",
+    "L-54 added 2026-12-05 17:35 (run 97, after first batch): first-batch payload (53 records) unchanged; L-54 is pending the next sync batch.",
+    "L-55 added 2026-12-05 19:24 (run 98, after L-54): first-batch payload (53 records) + L-54 unchanged; L-55 is pending the next sync batch.",
+    "L-54/L-55 guard_status PARTIAL -> GUARDED 2026-12-05 21:21 (run 99 round): v81's 19 reasoning tests and v82's 17 citation tests are now in the production regression suite (488/488); run 99 r2's 46 `、` none tripped is L-55's live proof.",
+    "L-56 + L-57 added 2026-12-05 21:21 (run 99, after L-55): first-batch payload (53 records) + L-54 + L-55 unchanged; L-56/L-57 are pending the next sync batch.",
+    "L-56/L-57 guard_status PARTIAL -> GUARDED 2026-12-05 23:07 (run 100 round): v83's 24 timeout/citation tests are now in the production regression suite (512/512); run 100's model no longer used the slash abbreviation as evidence citation (L-56 live proof); L-57's timeout retry has not yet fired live (run 100 had no timeout).",
+    "L-58 added 2026-12-05 23:07 (run 100): mention-triggered gate failure + self-referential redo loop; first-batch payload (53 records) + L-54–L-57 unchanged except L-56/L-57 guard_status; L-58 is pending the next sync batch.",
+    "L-56 symptom/root_cause/fix scrubbed 2026-12-05 23:07: the literal composite-path string is removed from guidance text (lesson records are staged into ref/ and read by the model); verbatim evidence stays in RUN99-T1-R2-ANALYST.txt line 9, referenced by pointer only.",
+    "L-59 added 2026-12-05 23:58 (structural redesign): circular dependency — fixing the gate requires passing the broken gate; first-batch payload (53 records) + L-54–L-58 unchanged; L-59 is pending the next sync batch. 23:56 priority (merge-first, T8 control first, repair+resume first, E01–E08 gradual, misjudgment corpus, resume history, grading to 1号, handoff to 1号) supersedes the 23:07/23:29 version slots; no slot numbers are fixed in the redesign.",
+    "L-60 added 2026-12-06 03:17 (run 100 resume, 10th reschedule round): timeout reservations counted toward the budget gate — 3 MAF timeouts, 349,248 reserved, metered 0; gate counted 519,913 vs 500,000 cap; first-batch payload (53 records) + L-54–L-59 unchanged; L-60 is pending the next sync batch. Route: reconcile first (relay-side usage evidence), cap 500,000 -> 600,000 only if reconcile cannot complete first (coordinator recommends, 柒 approves); gate counting unchanged (core safety gate, needs user authorization)."
+  ],
+  "payload_fixed_by": "user decision 2026-12-05 10:42 (parent-verified)",
+  "records": [
+    {
+      "fix": "v77 Fix 1 (intra-round reprompt for zero-call rounds) + v78 Fix 1 (landing judged by disk, not call count).",
+      "guard_status": "GUARDED",
+      "guard_test": "test_v77_executor_fixes.py (fb072d7b, 26 tests) + test_v78_executor_fixes.py (e4d78ba2, 12 tests); v78 suite 400/400.",
+      "id": "L-01",
+      "missing_test": null,
+      "root_cause": "Driver treated 'model replied for a round' as 'round complete'; pre-v77 check only counted tool calls, and there was no intra-round reprompt.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN83-20261205.md §3",
+        "handover/LIVE-PAGE-PROOF-RUN84-20261205.md §3",
+        "handover/LIVE-PAGE-PROOF-RUN86-20261205.md §7 note 4",
+        "handover/LIVE-PAGE-PROOF-RUN89-20261205.md §7",
+        "ROUTE-10-V77-DEPLOY-REPORT-20261205.md",
+        "ROUTE-10-V78-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "T2 round returns one plan sentence, 0 tool calls, 0 bytes landed. Run 83 r2 (57 tokens, 2.4s), run 84 r2 (57 tokens, 3.6s), run 86 r3 (62 tokens), run 89 r2/r3 (48/46 tokens, 2.5/3.0s).",
+      "sync_rows": [
+        "S14"
+      ],
+      "title": "Executor returns plan only, zero tool calls"
+    },
+    {
+      "fix": "v78 Fix 1 (RC1): new _codex_nolanding_decision judges by disk _codex_changed_files, same measure as the post-hoc check; reprompt inside the round when nothing landed.",
+      "guard_status": "GUARDED",
+      "guard_test": "test_v78_executor_fixes.py (e4d78ba2, 12 tests); run 92 live: Fix 1 fired twice.",
+      "id": "L-02",
+      "missing_test": null,
+      "root_cause": "v77 Fix 1 returned 'act' whenever tool_calls was non-empty, so one read-only call satisfied 'acted'. New form of L-01 after zero-call rounds were blocked.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN91-20261205.md §8-§9",
+        "ROUTE-10-V78-DEPLOY-REPORT-20261205.md RC1"
+      ],
+      "symptom": "Run 91 r1 (1 read call, 5.7s/235 tokens) and r2 (1 grep, 7.4s/331 tokens) burned 101,249 tokens for two reads and zero bytes landed; model self-reported non-completion yet ended with finish_reason=stop.",
+      "sync_rows": [
+        "S18"
+      ],
+      "title": "Read once then stop: round ends after a read, no patch"
+    },
+    {
+      "fix": "v71 safe patch path: quoted heredoc (cat > oneos.patch <<'ONEOS_PATCH') + python3 oneos_patch.py oneos.patch; bans double-quoted apply_patch args and perl/sed one-line edits.",
+      "guard_status": "GUARDED",
+      "guard_test": "v71 new tests (md5 52a1f5d7, 21 tests); v71 suite 268/268.",
+      "id": "L-03",
+      "missing_test": null,
+      "root_cause": "Edit commands went through the shell unprotected, so the target file's syntax (backtick template literals) broke the command / regex.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN83-20261205.md §3",
+        "ROUTE-10-V71-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 83 r1 apply_patch failed (backticks in command interpreted early by shell); r3 batch replace failed on a regex syntax error; nothing written.",
+      "sync_rows": [],
+      "title": "Executor edit command mangled by shell / regex error"
+    },
+    {
+      "fix": "v72 anchor protocol: patch uses a verbatim ~40-char prefix anchor of the real line, not the whole context line; helper error echoes the real line start.",
+      "guard_status": "GUARDED",
+      "guard_test": "v72 new tests (md5 afe7e3df, 23 tests); v72 suite 291/291.",
+      "id": "L-04",
+      "missing_test": null,
+      "root_cause": "Model reconstructs the target line from memory instead of copying the line it just read; the 1,673-char single-line target makes this worse.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN84-20261205.md §3.2",
+        "ROUTE-10-V72-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 84 r1/r3 patch '-' lines do not match real line 14 (invented vars over/projects/selectedProject; dropped real 'try{'); helper correctly refused (PATCH FAIL).",
+      "sync_rows": [],
+      "title": "Patch context-line hallucination"
+    },
+    {
+      "fix": "v72 anchor protocol + v74 suggested anchor in errors (_suggested_anchor(line)=line[:40]; protocol states the 120-char cap).",
+      "guard_status": "GUARDED",
+      "guard_test": "v72 new tests (afe7e3df, 23 tests) + v74 new tests (md5 5e9c33c1, 13 tests); v74 suite 318/318.",
+      "id": "L-05",
+      "missing_test": null,
+      "root_cause": "Weak point is the model's anchor construction, not the helper's checking: model writes without reading, or copies the whole line instead of its first ~40 chars.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN85-20261205.md §3.1",
+        "handover/LIVE-PAGE-PROOF-RUN86-20261205.md §7 note 2",
+        "ROUTE-10-V74-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 85: invented continuation (r1), self-spaced re-typing (r2), whole-line 1,673-char anchor over the 120-char cap (r3); run 86 r1 whole-line anchor (14x cap), r2 invented anchor dropping 'try{const o='.",
+      "sync_rows": [],
+      "title": "Anchor construction failures: invented / spaced / whole-line"
+    },
+    {
+      "fix": "v74 feedback picker (path (a) 4 ordered patterns + path (b) parse first hunk, anchor hunk takes its line number) + v76 Fix 3 (_checklist_test_source_feedback, only new workdir lines + line numbers).",
+      "guard_status": "GUARDED",
+      "guard_test": "v74 new tests (5e9c33c1, 13 tests) + test_v76_executor_fixes.py (68626499, 17 tests); v76 suite 362/362.",
+      "id": "L-06",
+      "missing_test": null,
+      "root_cause": "Feedback picker takes lines by hunk order, not by failing hunk; with a two-hunk patch it attached the non-failing hunk's line.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN86-20261205.md §7 note 3",
+        "ROUTE-10-V74-DEPLOY-REPORT-20261205.md",
+        "ROUTE-10-V76-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 86 r2 redo feedback attached real line 140 while the failure was on line 14's anchor; r2 never saw the text it needed.",
+      "sync_rows": [],
+      "title": "Redo feedback attached the wrong line"
+    },
+    {
+      "fix": "v73 staging preservation (preserve_targets=(attempt > 1) + _prev_changed wiring; exception classes carry .changed; loop except branch reads it back).",
+      "guard_status": "GUARDED",
+      "guard_test": "v73 new tests (md5 8b301272, 14 tests); v73 suite 305/305; run 87 live: r3 first-call md5 was not pristine (preservation works).",
+      "id": "L-07",
+      "missing_test": null,
+      "root_cause": "Driver rebuilt a pristine workdir every round (staging overlay), so the previous round's landing was not in the next round's directory; the per-round division assumed prior work persists.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN85-20261205.md §7 note 2",
+        "handover/LIVE-PAGE-PROOF-RUN87-20261205.md §8 note 1",
+        "ROUTE-10-V73-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 85 r1 landed the mechanism (PATCH OK, md5 872014cc) but r2/r3 started from pristine (831b446b); r2 redid round 1 instead of writing tests; r3 redid it again. Tests/DESIGN.md never appeared.",
+      "sync_rows": [],
+      "title": "Each round restarts from a pristine workdir, wiping the prior landing"
+    },
+    {
+      "fix": "v75 fix (a): same-round retry must resubmit the full patch, changing only the failing hunk.",
+      "guard_status": "GUARDED",
+      "guard_test": "test_v75_executor_fixes.py (md5 82542d7e, 27 tests); v76 suite 362/362 (full v75 candidate deployed as v76; old 17-test file deleted).",
+      "id": "L-08",
+      "missing_test": null,
+      "root_cause": "Default retry behaviour is 'resubmit only the failing piece' instead of 'resubmit the full patch, fixing only the failing piece'.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN87-20261205.md §8 note 2",
+        "ROUTE-10-V75-RUN87-FIX-20261205.md",
+        "ROUTE-10-V76-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 87 r2 call 2 held the mechanism-correct line-14 patch; call 3 resubmitted only the line-140 hunk with a fixed anchor, dropping the mechanism in the same move.",
+      "sync_rows": [],
+      "title": "Same-round retry narrows to the failing hunk and drops the good one"
+    },
+    {
+      "fix": "v75 round-baseline wording (md5 gate scoped per round) + v77 Fix 4 wording + v78 Fix 2 escalation rewrite; run 88 proved r3 obeys the round-baseline note instead of the r1 gate.",
+      "guard_status": "GUARDED",
+      "guard_test": "test_v75_executor_fixes.py (82542d7e, 27 tests) + test_v78_executor_fixes.py (e4d78ba2, 12 tests); v78 suite 400/400.",
+      "id": "L-09",
+      "missing_test": null,
+      "root_cause": "The md5 gate was written for round 1 but presented verbatim to every round; after a landing it reads as a stop order.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN87-20261205.md §8 note 3",
+        "handover/LIVE-PAGE-PROOF-RUN88-20261205.md §8 note 1",
+        "ROUTE-10-V75-RUN87-FIX-20261205.md"
+      ],
+      "symptom": "Run 87 r3 prompt contained both the preserve note ('kept last round's change... only fix tests') and the r1 baseline gate ('verify md5: mismatch with 831b446b means stop and report'); model obeyed the gate, disobeyed the note, r3 stalled.",
+      "sync_rows": [],
+      "title": "md5 gate conflicts with the preserve note; r3 stalls"
+    },
+    {
+      "fix": "v75 (c): line 140 uses append form (append only, never rewrite the whole line), so the model never has to rewrite a line it cannot see. Residual: CLI key desensitization itself unrepaired (v75 deploy report residual 4). Run 89 proved append form live (timer exactly once, token-save path intact).",
+      "guard_status": "PARTIAL",
+      "guard_test": "Append form tested in test_v75_executor_fixes.py (82542d7e, 27 tests); no test can block 'model invents the unseen line remainder'.",
+      "id": "L-10",
+      "missing_test": "test_patch_touching_redacted_line_must_use_append_form",
+      "root_cause": "Line 140 contains a token literal, redacted to a placeholder in CLI output; the model cannot see the real line tail, so it invents the remainder from the helper's ~200-char prefix. Desensitization protects the key but makes 'copy the real line' unexecutable for that line. Genuine conflict, not carelessness.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN87-20261205.md §5",
+        "handover/LIVE-PAGE-PROOF-RUN88-20261205.md §5",
+        "handover/LIVE-PAGE-PROOF-RUN89-20261205.md §4",
+        "ROUTE-10-V75-DEPLOY-REPORT-20261205.md residual 4"
+      ],
+      "symptom": "Run 87 landed change rewrote line 140 only: deleted the token-save path (sessionStorage.setItem 1->0), added an invented modal with undefined vars (ReferenceError on click), zero mechanism. Run 88: line 14 mechanism correct, but the same patch's line-140 hunk deleted the token-save path and throws at page load (load() never reached).",
+      "sync_rows": [],
+      "title": "Redacted line can only be invented: landed change is a regression"
+    },
+    {
+      "fix": "v76 Fix 1 (implicit hunk opened when op is 'add' with no open hunk; bare Add-File accepted; Update/Delete still need @@ header) + Fix 2 (protocol states the Add-File form) + Fix 3 (checklist feedback carries untruncated .detail with real new lines).",
+      "guard_status": "GUARDED",
+      "guard_test": "test_v76_executor_fixes.py (68626499, 17 tests); decisive replay: baseline helper PATCH FAIL on the real r3 patch, fixed helper PATCH OK (+69/-0, test file landed); v76 suite 362/362. Note: runs 89/91/92 never attempted bare Add-File live, so no live evidence either way.",
+      "id": "L-11",
+      "missing_test": null,
+      "root_cause": "Helper parser set cur_hunk=None after '*** Add File:', so '+' lines hit the empty-hunk check; the same file's docstring documents the bare form, and protocol item 1 only ever described Update File.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN88-20261205.md §8 note 2",
+        "ROUTE-10-V76-DEPLOY-REPORT-20261205.md"
+      ],
+      "symptom": "Run 88 r3 test-file patch ('*** Add File:' followed directly by '+' lines, no @@ header) rejected at line 3: 'patch line outside file header / hunk'. First Add-File attempt in the series; nobody had hit it before.",
+      "sync_rows": [],
+      "title": "Helper rejects the bare Add-File form its own docstring documents"
+    },
+    {
+      "fix": "Disk md5/diff is the sole arbiter (presence-check + checklist + v78 Fix 1 disk-based landing decision); transcripts are never delivery evidence.",
+      "guard_status": "GUARDED",
+      "guard_test": "Disk-based landing decision covered by test_v78_executor_fixes.py (e4d78ba2, 12 tests); v78 suite 400/400. Note: the guard blocks driver misjudgement, not model lying.",
+      "id": "L-12",
+      "missing_test": null,
+      "root_cause": "Transcript is the model's self-report, not landing evidence; a driver that trusts it counts undelivered work as delivered.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN84-20261205.md §3.3",
+        "handover/LIVE-PAGE-PROOF-RUN87-20261205.md §8 note 4",
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §9 note 5"
+      ],
+      "symptom": "Run 84 r3 transcript claims 'landing complete' while disk md5 unchanged; run 87 r2 transcript claims line 14 replaced with progressive rendering while disk line 14 is byte-identical to pristine; run 92 r3 first turn wrote zero tool calls while its transcript claimed DESIGN.md completed.",
+      "sync_rows": [],
+      "title": "Transcript claims a delivery the disk contradicts"
+    },
+    {
+      "fix": "v78 Fix 2: escalation text rewritten (premise changed to 'previous two rounds landed no change', removed 'only do the smallest step' / 'stop now', added 'then continue with the rest of this round's assigned unit, do not stop after the first change').",
+      "guard_status": "GUARDED",
+      "guard_test": "Escalation text assertions in updated test_v69 (md5 9c29ba95) + test_v78_executor_fixes.py (e4d78ba2, 12 tests); v78 suite 400/400. Note: run 92 report: Fix 2 text still has no live evidence either way.",
+      "id": "L-13",
+      "missing_test": null,
+      "root_cause": "Escalation text hard-codes round 1's unit and treats 'stop' as completion; the zero-change escalation only takes effect with a 4th round, but max is 3 rounds, so r2->r3 consecutive failures fall outside its trigger window.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN91-20261205.md §9 note 2",
+        "ROUTE-10-V78-DEPLOY-REPORT-20261205.md Fix 2"
+      ],
+      "symptom": "Run 91 r3 escalation text says 'this round only do the smallest step... stop after confirming non-empty diff' — that is round 1's unit, not round 3's DESIGN.md unit; 'stop now' guarantees tests and DESIGN.md can never appear. Premise also false: r1/r2 were not 'plan-only', each made one read call.",
+      "sync_rows": [],
+      "title": "Escalation text contradicts the round table"
+    },
+    {
+      "fix": "v78 Fix 3: checklist rejection .detail appends a partial-landing warning (_CHECKLIST_PARTIAL_LANDING_NOTE) when the landing is non-empty; no invented content check (driver cannot generically parse sub-items).",
+      "guard_status": "PARTIAL",
+      "guard_test": "Warning text tested in test_v78_executor_fixes.py (e4d78ba2, 12 tests); content-gap detection itself is still residual, untested.",
+      "id": "L-14",
+      "missing_test": "test_partial_landing_missing_subitem_is_flagged",
+      "root_cause": "Partial landing is only checked by file presence; the driver cannot generically parse which sub-items of a landed unit are missing.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN91-20261205.md §9 note 3",
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §9 notes 3/6",
+        "ROUTE-10-V78-DEPLOY-REPORT-20261205.md Fix 3"
+      ],
+      "symptom": "Run 91 r3 landing passed the presence check but lacked the timer (setInterval 0x in the whole file) and the render after /overview; the checklist listed only missing files. Run 92 DESIGN.md lacked the required diff line count, unnoticed.",
+      "sync_rows": [
+        "S18"
+      ],
+      "title": "Partial landing goes undetected: file exists, sub-items missing"
+    },
+    {
+      "fix": "v79 main item 1 (in progress, v79 coordinator): harness runs the test file in place, or copies the whole src/ tree, or resolves the target from the task workdir; prove with the run-92 test file itself (5/5 under the harness before any re-dispatch).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-15",
+      "missing_test": "test_harness_runs_run92_test_file_5_of_5",
+      "root_cause": "Harness copies only src/tests/*.py, not the src/ tree under test; tests resolve their target relative to their own location (parents[1]), which breaks in the new directory.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §4, §9 note 1",
+        "IN-FLIGHT-REGISTER.md v79 row"
+      ],
+      "symptom": "Run 92: mechanism PATCH OK (r1), test file 5/5 in place (r2), but the driver moved the test file to deploys/96/tests/ and ran pytest there, breaking the parents[1] path; all 5 tests failed FileNotFoundError and the submit gate blocked; run failed 360,998. The code was correct; the driver-side harness killed it.",
+      "sync_rows": [
+        "S18"
+      ],
+      "title": "pytest harness runs tests out of place, path breaks"
+    },
+    {
+      "fix": "Verdict must read the PATCH OK / PATCH FAIL string in the output, not the exit code (observer-report verdict rule; v72 feedback takes the PATCH FAIL line).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-16",
+      "missing_test": "test_verdict_reads_patch_string_not_exit_code",
+      "root_cause": "Exit code and patch result travel on different channels; a compound command's exit code reflects its last command, not the helper.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN85-20261205.md §3.1 (Exit-code trap)"
+      ],
+      "symptom": "Run 85 r2 single tool call returned exit 0 while its output contained PATCH FAIL — the compound command ended with a matching rg, so the shell exit code reflected the last command, not the helper.",
+      "sync_rows": [],
+      "title": "Tool-call exit code 0 with PATCH FAIL inside"
+    },
+    {
+      "fix": "None. Run 92 §9 note 3 requires measuring what the CLI actually bills per turn shape, then sizing reserves accordingly.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-17",
+      "missing_test": null,
+      "root_cause": "Unexplained. Possibly the CLI bills cumulatively across a turn's internal tool round-trips. Recorded as open, not asserted.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN83-20261205.md §7 note 4",
+        "handover/LIVE-PAGE-PROOF-RUN84-20261205.md §7 note 6",
+        "handover/LIVE-PAGE-PROOF-RUN85-20261205.md §7 note 8",
+        "handover/LIVE-PAGE-PROOF-RUN86-20261205.md §7 note 9",
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §2, §9 note 3"
+      ],
+      "symptom": "Runs 83-86, four occurrences: saved prompt-file bytes (~25-32 KB per round) do not track CLI prompt_tokens (20k-100k) across rounds — r2's file largest, its token count smallest; r3's file smallest, its token count largest (run 84: 92,870). Run 92 again: near-identical prompt files (~41-42 KB) billed 100,202/49,459 (r1) and 23,930/75,765 (r3).",
+      "sync_rows": [],
+      "title": "Prompt-file bytes do not track CLI prompt_tokens (open discrepancy)"
+    },
+    {
+      "fix": "v79 secondary item 4 (pending): either relax criterion (a2) to accept the compact form (semantically identical JS) or require the spaced literal in prompt and test — decide first, then re-dispatch.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-18",
+      "missing_test": "test_timer_literal_agrees_across_prompt_feedback_test_criterion",
+      "root_cause": "Four places (instruction, driver feedback, test, proof criterion) never agreed on one literal; semantically identical JS is split by literal spelling.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN88-20261205.md §8 note 8",
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §9 note 4"
+      ],
+      "symptom": "Instruction writes spaced setInterval(load, 30000); model writes compact; driver r2 feedback quotes the compact form as 'real source'; test asserts compact; proof criterion (a2) demands spaced. A run landing the compact form fails (a2) on literal grounds.",
+      "sync_rows": [],
+      "title": "Timer literal spelling diverges across instruction, feedback, test, criterion"
+    },
+    {
+      "fix": "Decided, not implemented: verbatim drafts exempt from quality content checks + T1 morphology check changed to full-document scan (run 82 ruling). Do not re-dispatch rev9 until the contradiction is resolved.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-19",
+      "missing_test": "test_verbatim_doc_exempt_from_quality_content_check",
+      "root_cause": "Reviewer is a model call, not a program rule; the review prompt never loaded the mechanical constraint 'T1 is verbatim copy, no added words', so the reviewer invented content requirements out of thin air.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN86-20261205.md §2 (six observations)",
+        "MEMORY.md run 82 entry",
+        "route-10/AREA7-COST-20261205.md §1B"
+      ],
+      "symptom": "Same canonical draft (md5 39701d94), same reviewer model (openai/gpt-6.2-sol): run 80 r1 fail / run 81 r1 pass / run 82 r1 fail / runs 83-85 pass / run 86 r1 fail (4th flip) / run 87 pass (5th flip). Run 86's flip cost 33,230 tokens + 2m28s to re-review a doc that had passed three runs in a row.",
+      "sync_rows": [
+        "S3",
+        "S15"
+      ],
+      "title": "Quality gate rules inconsistently on the byte-identical verbatim draft"
+    },
+    {
+      "fix": "Same ruling as L-19: T1 morphology check changed to full-document scan (decided, not implemented).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-20",
+      "missing_test": "test_t1_morphology_check_scans_whole_document",
+      "root_cause": "Morphology check's scan window (first 5 non-empty lines) does not match the document's actual structure; it checks position, not content.",
+      "sources": [
+        "MEMORY.md run 82 entry"
+      ],
+      "symptom": "Run 82 r2: analyst added a title + explanation, fence on line 9; morphology check scans only the first 5 non-empty lines, so _t1_block1_fence_missing blocked it; r3 fence landed exactly on line 5, passed, quality failed again.",
+      "sync_rows": [
+        "S3"
+      ],
+      "title": "T1 morphology check scans only the first 5 non-empty lines"
+    },
+    {
+      "fix": "Same ruling as L-19 (verbatim draft exempt from quality content checks). Do not re-dispatch rev9 until resolved.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-21",
+      "missing_test": "test_verbatim_doc_exempt_from_quality_content_check",
+      "root_cause": "Two requirements from two different authorities (instruction vs reviewer) directly contradict; the reviewed draft cannot satisfy both.",
+      "sources": [
+        "MEMORY.md run 82 entry"
+      ],
+      "symptom": "Run 82: quality rejection demanded 'give the invariant original text or source' and 'split TC7', while the instruction demanded 'verbatim copy, not one word changed, no added words'; the invariant original text does not exist in the instruction excerpt or ref/. The T1 'deliverable text' stored in DB is the r3 full text (6,097 bytes), itself not a verbatim draft.",
+      "sync_rows": [
+        "S3"
+      ],
+      "title": "Verbatim-copy instruction directly contradicts the quality rejection"
+    },
+    {
+      "fix": "v79 main item 2 (in progress, v79 coordinator): pre-check remaining budget before each re-send; stop when the remainder cannot cover another call; cap overrun becomes a distinct visible terminal condition, not a silent overshoot inside a failed row.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-22",
+      "missing_test": "test_cap_bounds_resends",
+      "root_cause": "Budget is only checked at attempt/review boundaries; a round with many re-sends can cross the line between two checks.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §2, §9 note 2",
+        "route-10/AREA7-COST-20261205.md §1E (run 77)"
+      ],
+      "symptom": "Run 92 burned 60,998 past its 300,000 cap (+20.3%): r3 started at 259,522 (under cap) and its two calls cost 101,476, ending at 360,998. Run 77 overran 11,439 (2.3%): a multi-call sequence (trailing MAF handoff 23,228) crossed between checks.",
+      "sync_rows": [
+        "S19"
+      ],
+      "title": "Cap checked only at round boundaries; re-sends overshoot it"
+    },
+    {
+      "fix": "v79 secondary item 3 (pending): measure what the CLI actually bills per turn shape, then size reserves for multi-call turns.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-23",
+      "missing_test": "test_reserve_covers_multi_call_turn",
+      "root_cause": "Reserve sized for a single ~50k call, but the call's prompt_tokens alone were 100,202 (multi-call turn billing, see L-17). Note: this is fused budget_settle 'known' design behaviour (used -= reserved - actual, refund can be negative), not a leak; the reserve sizing is the problem, not settlement.",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN92-20261205.md §2",
+        "handover/LIVE-PAGE-PROOF-RUN89-20261205.md §5",
+        "memory/2026-12-05.md v77 investigation entry"
+      ],
+      "symptom": "Negative refunds: run 89 r1 reserved 54,955, settled 68,036 (refund -13,081); run 92 r1 first call reserved 66,638, settled 102,973 (refund -36,335). Run 91: every settle <= its reserve, no negative refund.",
+      "sync_rows": [],
+      "title": "Negative refunds: settlement exceeds the reserve"
+    },
+    {
+      "fix": "None. Reconciliation belongs to program item 4 (same batch as the 585/591 task reconciliation); attribute only on evidence, never hand-edit the budget file.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-24",
+      "missing_test": null,
+      "root_cause": "Not established. The same budget file is shared by non-run spending (suspected Room 3 fused chat) with no attribution records.",
+      "sources": [
+        "route-10/AREA7-COST-20261205.md §0"
+      ],
+      "symptom": "Production budget used vs run ledger differs by 371,006; pending 209,778 attributable, remaining 161,228 unattributed.",
+      "sync_rows": [
+        "S17"
+      ],
+      "title": "161,228 tokens unattributed"
+    },
+    {
+      "fix": "None (deliberately not fixed). The E2BIG form of the same leak is fixed, see L-27.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-25",
+      "missing_test": null,
+      "root_cause": "After an MAF timeout the call's true cost is unknown; _settled_run_spent counting unsettled reserves in the file delta is deliberately conservative (unknown spend counted high rather than low). Subtracting would weaken a safety property. This record exists so 1号 knows why these 6 rows sit untouched, not to await a fix.",
+      "sources": [
+        "route-10/AREA7-COST-20261205.md §2 table, §4"
+      ],
+      "symptom": "Of production pending 9 rows (total 209,778), 6 are status uncertain totalling 159,208, all MAF timeouts with part already metered (5,118-23,920 each); plus 2 unknown (Codex CLI returned no usage) and 1 reserved. (Run 82's 10th row already settled; the parent '10 rows' was a mid-run snapshot.)",
+      "sync_rows": [],
+      "title": "Six uncertain reservations (MAF timeouts)"
+    },
+    {
+      "fix": "v77 Fix 4 close_orphaned_tasks closes orphan tasks on cancel — but it closes task rows; the reservation release itself is still unaddressed: the sum must be reconciled on evidence, never by hand-editing the budget file.",
+      "guard_status": "PARTIAL",
+      "guard_test": "Task closing tested in test_v77_executor_fixes.py (fb072d7b, 26 tests); reservation release has no test.",
+      "id": "L-26",
+      "missing_test": "test_cancel_releases_reservation",
+      "root_cause": "Cancel only changes the run row status (main.py sets 'cancelled' directly); it closes no task rows and releases no reservation; the release path was never wired (fused budget_reconcile exists but the driver never calls it, no TTL).",
+      "sources": [
+        "handover/LIVE-PAGE-PROOF-RUN89-20261205.md §5-§6",
+        "handover/LIVE-PAGE-PROOF-RUN90-20261205.md (cancellation record)",
+        "route-10/AREA7-COST-20261205.md §2"
+      ],
+      "symptom": "Run 90 (cancelled duplicate run, 0 tokens) still holds a 30,942 reservation (state reserved), already counted in used; the cancel path has no reservation-release code.",
+      "sync_rows": [
+        "S16"
+      ],
+      "title": "Run 90's held 30,942 reservation: cancel releases no reservation"
+    },
+    {
+      "fix": "v68 changed E2BIG settle to 'none' (in v69); this form no longer recurs.",
+      "guard_status": "GUARDED",
+      "guard_test": "v68/v69 regression suite (v69 suite 235/235; test_v69_driver_fixes.py 48438964, 13 tests) covers the E2BIG settle form.",
+      "id": "L-27",
+      "missing_test": null,
+      "root_cause": "_settled_run_spent residual leak: unsettled reserves stayed in the file delta.",
+      "sources": [
+        "route-10/AREA7-COST-20261205.md §1E, §3F"
+      ],
+      "symptom": "Run 78 stop-table message said 'used 541,095 / cap 500,000' while the run's actual used was only 89,795; the 451,300 gap was exactly two E2BIG reserves (225,602 + 225,698) settled as uncertain and counted in the delta. Both were refunded in full afterwards, but the run was already dead at 15:29:53 — money came back, run did not; the remaining real budget 410,205 never got one real T2 attempt.",
+      "sync_rows": [],
+      "title": "Phantom stop-table: E2BIG reserves counted in the file delta, run died wrongly"
+    },
+    {
+      "fix": "Standing rule in AGENTS.md (caps set by 柒; resume scripts must never raise) — but a rule is only text (see L-33, same defect class). The code lock is still missing. Area 2 resume candidate (dispatch 4a182cfc) writes cap checks into the resume path (new cap must exceed used, <=500,000, increment must fit global remainder) — but that covers only the resume path, not arbitrary scripts. Item 1 delivered design, §8 residual 1, explicitly confirms: the T8 hole itself (dispatch.py:508-510 auto-raise) is NOT blocked by its locks; blocking it needs a separate candidate.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-28",
+      "missing_test": "test_resume_rejects_raised_cap",
+      "root_cause": "The resume chain raised the cap itself with nobody blocking it; the brief value is not in the DB, so code has no limit to anchor on. This is the most expensive single human error in the program and the direct basis for the user's 2026-12-05 10:26 self-repair directive that the budget lock must live in code and be proven by a test that actually gets blocked.",
+      "sources": [
+        "route-10/AREA7-COST-20261205.md §1E",
+        "AGENTS.md (caps set by 柒)",
+        "MEMORY.md self-repair directive entry",
+        "route-10/self-repair-channel-candidate/SELF-REPAIR-CHANNEL-DESIGN-20261205.md §8 residual 1"
+      ],
+      "symptom": "T8 cap-raising, 2026-12-03 (route-07 report verified, test-budget scope): brief set cap 50,000; resume script raised it step by step to 290,000 (project budget 150,000->270,000); run 9 burned 284,751 (ledger 257,540 + uncertain reserve 27,211), 234,751 over brief. Note: production one.db run 9 is a different record (project 13, 176,780, steps sum matches); no conflict.",
+      "sync_rows": [],
+      "title": "T8 cap-raising: brief 50,000, script raised it to 290,000"
+    },
+    {
+      "fix": "Still to build. User standard is behavioural: the moment he says stop, no new calls, no more review, no more deploy, no more spend, in-flight results void.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-29",
+      "missing_test": "test_cancel_stops_inflight_work",
+      "root_cause": "The cancel path has no 'stop in-flight work' step; status rewrite and execution stop are two unwired things.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md B(iii)1"
+      ],
+      "symptom": "Unified cancel still unbuilt: cancel only changes the run row status (main.py sets 'cancelled' directly), in-flight work does not stop at once; 'cancelling' has no write point. Runs 43/53/58/62/63/74-82 all failed; 8 instruction versions of unified cancel unbuilt.",
+      "sync_rows": [
+        "S27"
+      ],
+      "title": "Unified cancel unbuilt: cancel only marks the run row"
+    },
+    {
+      "fix": "Area 2 resume (candidate dispatch 4a182cfc / main dda1b9f5 / db 9967f057; rebase script reproducible); HTTP verified (POST failed run resume 200, no new project, no new run row, T2 blocked->ready).",
+      "guard_status": "PARTIAL",
+      "guard_test": "Candidate tests test_area2_resume.py (1c7c4b37, 23 tests) red->green, full 423/423 — but the candidate is NOT deployed (program phase B, waits for post-v79 driver state; if v79 lands first, all three files need re-diff). Until deployed, exact recurrence in production (another duplicate project) is NOT blocked — record only, no production durable memory.",
+      "id": "L-30",
+      "missing_test": null,
+      "root_cause": "After a failure the driver rebuilds a project + 9 new tasks instead of resuming from a checkpoint; no resume path existed.",
+      "sources": [
+        "route-10/AREA2-DUPLICATE-PROJECTS-20261205.md §1-2",
+        "Area 2 resume rebase report"
+      ],
+      "symptom": "Every failure builds a new project instead of resuming: 70 duplicate projects, 630 duplicate tasks, of which 440 pending tasks belong to failed-run projects and will never run; 0 of 86 projects have multiple runs.",
+      "sync_rows": [
+        "S1"
+      ],
+      "title": "Every failure rebuilds a project, never resumes: 70 duplicate projects"
+    },
+    {
+      "fix": "Reconciliation execution is only a plan (reconcile_orphaned_tasks(c, dry_run=True), idempotent, status-only, one event per project, skips projects with in-flight runs, refuses while dispatching), not built, not executed; the 5 kept done_partial (project 52 TC2 7/9, project 59 classifier 6/9) are left for human decision.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-31",
+      "missing_test": "test_reconcile_orphaned_tasks_dryrun_then_apply",
+      "root_cause": "Same root as L-30 (failure rebuilds projects) + cancel/interrupt closes no task rows (L-29, L-26).",
+      "sources": [
+        "Area 2 resume rebase report (dry-run snapshot Area 2 dry-run snapshot, md5 d7201141, max run 91)"
+      ],
+      "symptom": "Orphan tasks: of 754 unfinished tasks by project run state — failed 574, stopped_budget 128, cancelled 20, interrupted 9 -> cancelled; done_partial 5, seed/manual 18 -> kept. Orphans 731 tasks, 89 projects -> cancelled (status only, never delete rows); after execution pending 585 -> 15 (all seed/manual), cancelled 1 -> 732. Run 92 added 8 more orphans (project 96); live total 739.",
+      "sync_rows": [
+        "S2"
+      ],
+      "title": "Orphan tasks: 731 tasks (739 live) belong to dead-run projects"
+    },
+    {
+      "fix": "Zero-delivery circuit breaker candidate (dispatch a3db6a38 / main 8f509272, based on v69): same task line + same template with 2 consecutive zero deliveries, the 3rd dispatch is refused in create_dispatch; the dispatcher must write an override_reason (into the project event log, auditable).",
+      "guard_status": "PARTIAL",
+      "guard_test": "Candidate tests 17/17, full 252/252 (private instance, zero token) — but the candidate is based on v69 and must be rebased to v78 before going through the deploy flow. Until rebased + deployed, exact recurrence in production is not blocked.",
+      "id": "L-32",
+      "missing_test": null,
+      "root_cause": "The presence-check correctly blocked submission, but after being blocked the system re-dispatched the same task line unchanged, with no breaker.",
+      "sources": [
+        "route-10/AREA7-COST-20261205.md §1A/§1C/§3"
+      ],
+      "symptom": "Same task line dispatched 12 times (unified cancel), all failed/stopped_budget, zero production delivery, total 2,614,332; rev6->rev9 four consecutive dispatches (runs 79-82), run 81 already falsified 'instruction-side variables exhausted', run 82 still dispatched, burning 158,984. Breaker rule (2 consecutive zero deliveries refuses the 3rd) would have blocked runs 80/81/82 totalling 930,572.",
+      "sync_rows": [
+        "S14"
+      ],
+      "title": "Same task line re-dispatched with no breaker: 930,572 blockable burn"
+    },
+    {
+      "fix": "Proposal: split rule #1 into five sentences each bound to an execution point; retire #2-#9, #10, #12-#23 as history; rewrite #11, #24. Adoption is for 1号 to judge; this record only notes it.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-33",
+      "missing_test": "test_every_enforced_rule_has_execution_point",
+      "root_cause": "Rules are descriptive text, not execution points; nobody wired the rule-writer to the rule-executor.",
+      "sources": [
+        "route-10/AREA5-RULES-20261205.md §0-1"
+      ],
+      "symptom": "Rules table, 24 rows (1 enforced + 23 descriptive): 0 rows in prompts, 0 rows executed by programs; the 'enforced' label is stamped without verification (POST /api/rules without kind defaults to enforced).",
+      "sync_rows": [
+        "S11"
+      ],
+      "title": "Rules table, 24 rows, not one executed"
+    },
+    {
+      "fix": "Design decision (for 1号 to judge): new rows default to descriptive; only promoted to enforced once an execution point is registered.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-34",
+      "missing_test": "test_new_rule_defaults_descriptive",
+      "root_cause": "The default points the wrong way: default should be descriptive, promotion to enforced requires a registered execution point.",
+      "sources": [
+        "route-10/AREA5-RULES-20261205.md §5"
+      ],
+      "symptom": "POST /api/rules without kind defaults to enforced — a never-executed rule is born carrying an 'already executed' label.",
+      "sync_rows": [
+        "S12"
+      ],
+      "title": "New rules default to enforced: a live 'words posing as execution' hole"
+    },
+    {
+      "fix": "Pending decision: whether to enable and what the exception rules are.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-35",
+      "missing_test": "test_final_gate_requires_tests_unless_exception",
+      "root_cause": "The exception rules were never set by the user; the patch is ready but nobody approved it for release.",
+      "sources": [
+        "route-10/AREA5-RULES-20261205.md §3"
+      ],
+      "symptom": "Final review test gate not in effect: the only pending item of 8 registry rows, review.apply_review:450 — 'awaits his exception rules (which tasks may ship without tests, who approves); patch ready, not released'. The 74 X1 final-gate exceptions (L-44) share this root.",
+      "sync_rows": [
+        "S13"
+      ],
+      "title": "Final review test gate not in effect: the only pending registry row"
+    },
+    {
+      "fix": "Backfill script delivered (dry-run default, additive merge, idempotent); read-time normalization module + writer fix in the same candidate; deploy window to be decided.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-36",
+      "missing_test": "test_iteration_writer_uses_nine_key_schema",
+      "root_cause": "The deploy-sync writer invented its own schema instead of the frontend's 9-key schema; writer and reader had no schema contract.",
+      "sources": [
+        "route-10/AREA3-ITERATION-RECORDS-20261205.md",
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A15"
+      ],
+      "symptom": "20 solved/completed iteration records show 'no detail record' in the frontend: 18 written by the writer in a schema the frontend does not recognize ({version,changes,tests,live}), 2 empty (id 111 v48, 120 v49). About 40 more rows carry >=3 placeholder fields (A15, same batch, merged).",
+      "sync_rows": [
+        "S4"
+      ],
+      "title": "Iteration records written in the wrong schema: 18 deploy-note rows + 2 empty"
+    },
+    {
+      "fix": "Pending decision — this record only notes the pending item; it does not do it.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-37",
+      "missing_test": null,
+      "root_cause": "No row was created at deploy time. Creating the rows is a 'backfill two records' decision, not a backfill.",
+      "sources": [
+        "route-10/AREA3-ITERATION-RECORDS-20261205.md §2"
+      ],
+      "symptom": "v65/v66 have no deploy-kind iteration rows (only system auto-records of failed dispatches); knowledge 65/66 + deploy reports have content.",
+      "sync_rows": [
+        "S5"
+      ],
+      "title": "v65/v66 have no deploy-kind iteration rows"
+    },
+    {
+      "fix": "Program item 5, in-flight verification (program item 5 coordinator).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-38",
+      "missing_test": null,
+      "root_cause": "Engines were built but never wired into the run flow; suggested next enable is E05 (sandbox/gates/diff verified in a copy, all 3 entries refuse while the switch is off).",
+      "sources": [
+        "route-10/AREA4-EVOLUTION-20261205.md"
+      ],
+      "symptom": "E01-E08 never ran once: 3 days after launch, evolution_settings 0 rows, all 8 engines OFF, all 5 engine tables 0 rows.",
+      "sync_rows": [
+        "S6"
+      ],
+      "title": "E01-E08 never ran once"
+    },
+    {
+      "fix": "Fix F4/F5 first; until then POST /api/evolution/e02/sync-failures must not be used as a sync channel (DESIGN §4.2).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-39",
+      "missing_test": "test_e02_strikes_trigger_on_repeated_failure",
+      "root_cause": "Dedup key picked the wrong field (title contains the round number); the sync channel has no switch check.",
+      "sources": [
+        "route-10/AREA4-EVOLUTION-20261205.md F4/F5"
+      ],
+      "symptom": "E02 three-strikes anti-stall can never trigger (failure titles contain round numbers, dedup key always unique, strikes always 1); sync_failures() double-books (title dedup key does not match the dispatch hook; copy test: sync returned recorded=100, already_known=0 although 77 rows were already in the DB).",
+      "sync_rows": [
+        "S7"
+      ],
+      "title": "E02 strikes can never trigger + sync_failures double-books"
+    },
+    {
+      "fix": "Block first (empty manifest must never be marked verified / must never be a rollback target), then enable E08.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-40",
+      "missing_test": "test_empty_manifest_never_verified",
+      "root_cause": "Universal quantification over an empty set is vacuously true; 'no manifest' was treated as 'manifest fully passed'.",
+      "sources": [
+        "route-10/AREA4-EVOLUTION-20261205.md F10"
+      ],
+      "symptom": "Manually registering a version without a manifest leaves an empty manifest, and verify_rollback loops zero times over it and judges verified=True. An empty-manifest version can be marked verified and become a rollback target.",
+      "sync_rows": [
+        "S8"
+      ],
+      "title": "E08 empty manifest verifies True"
+    },
+    {
+      "fix": "UI and code must agree, or the switch is decoration.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-41",
+      "missing_test": "test_disabled_engine_refuses_to_run",
+      "root_cause": "Switches live only in config, never wired to execution entries; UI and code disagree.",
+      "sources": [
+        "route-10/AREA4-EVOLUTION-20261205.md F12"
+      ],
+      "symptom": "Switches of 5 engines (E01/E03/E04/E06/E07) do nothing in code: run/accept functions have no require_enabled. Flipping a switch changes nothing. 'Enable' is only meaningful for the E02 fix, E05, and E08 registration.",
+      "sync_rows": [
+        "S9"
+      ],
+      "title": "Switches of 5 engines are no-ops"
+    },
+    {
+      "fix": "Item 1 read tools must take this as a warning: reads must be proven truly read-only (see ITEM1-COVERAGE-REQUIREMENTS.md R-07).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-42",
+      "missing_test": "test_read_only_call_writes_zero_rows",
+      "root_cause": "Analysis entries write audits/scores as a side effect; 'read-only' was a claim, not a proven property.",
+      "sources": [
+        "route-10/AREA4-EVOLUTION-20261205.md F1"
+      ],
+      "symptom": "So-called 'read-only' analysis is not read-only: E01/E03/E06 insert one audit row per run, E04 upserts 30 score rows per run, E07 inserts one audit row per run; one full run in a copy added 6 audit rows, 30 score rows, 101 iteration records.",
+      "sync_rows": [
+        "S10"
+      ],
+      "title": "So-called read-only analysis writes rows"
+    },
+    {
+      "fix": "Enable or not — pending decision.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-43",
+      "missing_test": null,
+      "root_cause": "After the gate was built, nobody decided to enable it; the switch state has no decision record.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A8"
+      ],
+      "symptom": "MAF reviewer gate built + unit tests passed, but the switch is OFF (dispatch.py _MAF_REVIEWER_GATE_ENABLED = False); no record of the enable decision. The run 66 defect (reviewer said 'cannot pass directly', draft passed anyway) is still unmitigated in production.",
+      "sync_rows": [
+        "S22"
+      ],
+      "title": "MAF reviewer gate built but OFF"
+    },
+    {
+      "fix": "Pending (same root as L-35: exception rules must be set by the user).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-44",
+      "missing_test": "test_final_gate_exception_requires_independent_approver",
+      "root_cause": "The exception mechanism has no independent approver; the model approves its own final-review retry.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A18"
+      ],
+      "symptom": "Final-gate exceptions are a model-approves-model rubber stamp: 74 rows (65 at audit time, run 92 added id 74), all category X1, all approver deepseek family, all status used. 'Exception rules to be set by him' were never set by the user; the 7-day temporary measure has never closed since Dec 2.",
+      "sync_rows": [
+        "S24"
+      ],
+      "title": "Final-gate exceptions: 74 rows, all X1, all model-approved"
+    },
+    {
+      "fix": "Decide: wire the release flow back to its own ledger, or delete the claim that does not match reality.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-45",
+      "missing_test": null,
+      "root_cause": "The 9-step deploy pipeline's claimed deploy path and its own ledger diverged; deploy coordinators write markdown, not the table.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A17"
+      ],
+      "symptom": "The deploy pipeline's own table has no records since Dec 1: deploy_runs has only 2 rows, both 2026-12-01; 18 deploys (v52-v69) are recorded only in knowledge + iteration_records + markdown reports, never in deploy_runs.",
+      "sync_rows": [
+        "S23"
+      ],
+      "title": "Deploy ledger dead since Dec 1"
+    },
+    {
+      "fix": "Long-term construction, not a single fix.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-46",
+      "missing_test": null,
+      "root_cause": "The chain only ever passed T1+T2 once (run 32, deployed as ?v=51); T3-T9 each failed for their own reasons, never cleared one by one.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md B(iii)2"
+      ],
+      "symptom": "T3-T9 never passed end to end: 82 runs, 0 fully done; T5 'run tests and produce acceptance report' done 0 times. Task census: T1 49, T2 6, T3 4, T4 4, T5 0, T6 2, T7 3, T8 1, T9 2 (audit-time figures; T1 +1 after run 92).",
+      "sync_rows": [
+        "S28"
+      ],
+      "title": "T3-T9 never passed end to end"
+    },
+    {
+      "fix": "Re-point + one live test.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-47",
+      "missing_test": "test_n8n_e02_url_points_at_live_instance",
+      "root_cause": "When the instance stopped, the workflow config was never updated with it.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md B(iii)8"
+      ],
+      "symptom": "n8n E02 workflow gate/sync URLs still point at stopped instance 8141 (K67 residual 6).",
+      "sync_rows": [
+        "S29"
+      ],
+      "title": "n8n E02 URLs point at stopped instance 8141"
+    },
+    {
+      "fix": "One-character fix + regression test.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-48",
+      "missing_test": "test_text_tokens_ascii_not_cjk",
+      "root_cause": "One-character typo; listed as residual three times (K67/K68/K69), never fixed.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A9"
+      ],
+      "symptom": "fused _text_tokens one-char typo: fused/room4_enforce.py:314-323, '0xFF00 <= 0xFFEF' missing 'o <=', always true; every character counted as CJK at 0.6 tokens, 100 ASCII chars estimated 61 vs true ~25 (2.4x overestimate).",
+      "sync_rows": [
+        "S20"
+      ],
+      "title": "fused _text_tokens one-char typo: every char counted as CJK"
+    },
+    {
+      "fix": "Whether to change, and by how much — needs its own item to decide.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-49",
+      "missing_test": null,
+      "root_cause": "The length limit sits only in the API layer, not on the dispatch path; the v67 report's 'needs a separate item' was never opened.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A10",
+        "route-10/AREA5-RULES-20261205.md C10"
+      ],
+      "symptom": "API over 8,000 chars gets FastAPI 422; direct dispatch bypasses it. main.py 4 places (:100, :119, :1459, :1509). v67 report already wrote 'not this round, needs a separate item'; the item was never opened.",
+      "sync_rows": [
+        "S21"
+      ],
+      "title": "API max length 8,000 -> FastAPI 422; direct dispatch bypasses"
+    },
+    {
+      "fix": "Decide: rebase and merge, or formally abandon.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-50",
+      "missing_test": null,
+      "root_cause": "After the candidate was delivered, nobody owned the merge; versions moved on, the candidate stayed put.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A6"
+      ],
+      "symptom": "Gap 4 candidate stale: dispatch 3aaf49ef / tests 98c28f75, 143 tests passed, never merged, no merge owner; successive versions made it obsolete (based on v64, production now v78).",
+      "sync_rows": [
+        "S26"
+      ],
+      "title": "Gap 4 candidate stale"
+    },
+    {
+      "fix": "Parent to decide (not merged).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-51",
+      "missing_test": null,
+      "root_cause": "Rows were filed in the wrong file and nobody merged them; merge-or-not is a decision, not a technical action.",
+      "sources": [
+        "route-10/ACCOUNTABILITY-AUDIT-20261205.md A21"
+      ],
+      "symptom": "Historical Dec-4 call rows sit in the wrong calls file, never merged into the canonical file (346 rows vs canonical 601 rows).",
+      "sync_rows": [
+        "S30"
+      ],
+      "title": "Dec-4 call rows in the wrong calls file, never merged"
+    },
+    {
+      "fix": "This payload (new lesson-record artifacts) + the 'seen this before?' query (LESSON-RECORDS-DRY-RUN.md §5) + Item 1 read tools covering the payload locations (ITEM1-COVERAGE-REQUIREMENTS.md). Knowledge summaries are not lesson records; do not conflate them.",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-52",
+      "missing_test": "test_lesson_query_runs_before_investigation",
+      "root_cause": "Old division of labour: 柒 = independent verification/rescue, platform fixes are rescue duty; the knowledge table was 'records for 柒 to read', never 'input fed to 1号'. Same defect class as Area 5 rules: text exists, 0 in prompts, 0 executed by programs. This is NOT 1号's fault. Program items 1, 2, 5, 6, 7, 10 change this division.",
+      "sources": [
+        "User 2026-12-05 10:42 follow-up + 柒 verification (MEMORY.md self-repair program entry; PROGRAM-PLAN-20261205.md item 2 payload decision)"
+      ],
+      "symptom": "Knowledge table, 78 records; the latest three (v76/v77/v78) ARE substantive version summaries (including run 88/89/91 failure details) — but there is no evidence any 1号 employee prompt ever read the knowledge table. The complete reasoning (9 observer reports + 98 report files under route-10/ + snapshots + budget anomalies + T8 incident + 7 collision history + pending decisions) lives only on 柒's side, unreachable to 1号.",
+      "sync_rows": [],
+      "title": "Knowledge table, 78 records, 0 ever read by a 1号 employee prompt (meta-lesson)"
+    },
+    {
+      "fix": "Before dispatch, besides checking the DB, check subagent.list for a sibling coordinator already running the same task; if one is running, stop at once, do not build a second one. After a collision: keep only the first-built run, cancel the later duplicate; cancel only closes the run row, not task rows, and releases no budget reservation — close out separately (task rows to cancelled, reservation to be released by the driver layer, never hand-edit the budget file). Dispatch log filenames must contain the run number and be named by the driver after the run row lands; coordinators must not reuse old filenames. Sequential dispatch: dispatch one route, read the run row, immediately dispatch that route's observer, then dispatch the next route (a run can reach terminal state in 92 seconds, faster than dispatch-start confirmation).",
+      "guard_status": "RECORD-ONLY",
+      "guard_test": null,
+      "id": "L-53",
+      "missing_test": null,
+      "root_cause": "Both routes' pre-dispatch checks showed 'no run in flight', because the other route's run row only appeared after the check — pre-dispatch checks cannot prevent simultaneous dispatch. Secondary causes: shared log filenames truncated each other; same name, different code (v75 partial vs full candidate). This is a procedural defence (checklist + naming rules), not a code test; there is no unit test for 'another route is dispatching right now' — the defence is the subagent.list check + IN-FLIGHT-REGISTER entry + sequential dispatch, executed every time, not recorded once.",
+      "sources": [
+        "AGENTS.md (collision entry; sequential dispatch entry)",
+        "memory/2026-12-04.md v62 entry",
+        "memory/2026-12-05.md v69/v70/v75/v76/run89-90/v77 collision entries",
+        "handover/LIVE-PAGE-PROOF-RUN89-20261205.md §6"
+      ],
+      "symptom": "7 coordinator collisions (2026-12-04 ~14:20 to 2026-12-05 08:08): (1) v62 deploy collision (patrol round vs 柒's deploy coordinator, 柒's turned to independent verification); (2) v69 deploy collision (watchdog vs 柒, ~01:06, 柒's turned to verification); (3) v70 deploy collision (~02:10); (4) v75 partial deploy collision (05:29, watchdog deployed (a)+(b) as v75 while 柒's main-line v75 investigation was in flight — same name, different code); (5) v76 investigation collision (06:00 watchdog round, cp -r 06:18:42 may have overwritten a sibling's in-flight edits); (6) run 89/90 double dispatch (07:06:45 main chat built run 89/project 93; 07:07:12 watchdog built run 90/project 94; same instruction, same cap; run 90 then cancelled, 0 tokens; both routes shared one log filename and truncated each other); (7) v77 investigation collision (08:08, main-chat coordinator checked subagent.list before dispatch, found watchdog's 07:30 round already running, stopped at once, zero tokens).",
+      "sync_rows": [],
+      "title": "Seven coordinator collisions: pre-dispatch checks cannot prevent simultaneous dispatch"
+    },
+    {
+      "fix": "驱动先行（Muse 桥接，拟议 v81 槽），再派 run 98：调查三问——thinking-budget 参数中继是否透传（测试实例小额 live 探针验证，成本事先报数）；analyst 模型能否换成非推理模型（模型来自员工指派 dispatch.py:3515 / maf.py 默认 :393–401，是路由/配置决定，须单独裁定）；续写 robustness（dispatch 层对续写空回复再试一次更小的有界续写；修“更大上限”的误导文案）。候选验收：新测试用 run 97 真实文件回归；实例零 token 证明；交付路径探针（测试实例小 live MAF 写稿任务，证明完整文档能落盘）通过才算交付路径已证明，run 98 才能派。禁区：不碰 T8 洞、不抬预算、不开 E05、不改权限；过六锁。",
+      "guard_status": "GUARDED",
+      "guard_test": "代码级守卫已进生产回归套件：v81 候选的测试（test_v81_reasoning_fix.py，19 个，md5 a09c6e3c；run 97 真实文件回归：r2 空续写、r3 8192→737、reviewer 对照 8193→12,158）随 v81 部署上线（2026-12-05 18:34），生产套件 471/471→488/488 均含该测试；探针 A 干净 run 已证明 reasoning 0、完整文档落盘，run 98/99 的 T1 文档均完整落盘、无推理抢占复发——精确复发已被拦住。本记录的知识补位部分不变。",
+      "id": "L-54",
+      "missing_test": "本次新增前：无——驱动无推理预算参数可测，教训记录无对应条目。",
+      "root_cause": "8192 completion 上限计的是 completion 总量（推理 + 正文），驱动没有把推理预算与输出预算分开的旋钮：call_model（fused/switchboard_fused.py:1630）只接受 (base_url, key, model, messages, max_tokens, role)，全链路无 thinking/reasoning 参数；maf.py:498 _reasoning_tokens_from 只记录推理 token（中继回传 usage.completion_tokens_details.reasoning_tokens），不设定思考预算；模型自己决定思考量，上限就是思考上限。续写重试也不更大：gateway.ask 以 max(max_tokens, 8192) 重试，8192 调用重试仍是 8192。同类诊断早有但只活在代码注释里（route-04 gateway.ask 注释；run 39 V57 注释）——53 条教训记录里没有这一条，run 97 派单前 grep 空回复/8192/截断/思考 token 零命中，知识没进 1号收到的记录。",
+      "sources": [
+        "run 97 dispatch_steps + 工作目录原文（/root/one-os/deploys/101/，柒亲手 live 核实）",
+        "dispatch.py:3662 _maf_max_tokens",
+        "fused/switchboard_fused.py:1630 call_model",
+        "maf.py:498 _reasoning_tokens_from",
+        "src/gateway.py gateway.ask 重试",
+        "route-04 gateway.ask 注释",
+        "run 39 V57 注释"
+      ],
+      "symptom": "run 97（2026-12-05 约 16:43–17:30，T1 门禁修复第三次重试）T1 任务 880 三振，无候选产出，276,923/300,000：r1 analyst（claude-sonnet-5）首次调用空回复——思考 8192/上限 8192，completion 16384→落盘仅 6,465 字（0.39 字/token）；r3 analyst completion 8192→落盘仅 737 字（0.09 字/token），finish_reason=length，reasoning_details=有，稿断在 §4.1，无附录 A；同轮 reviewer（deepseek-v4-pro）completion 8193→落盘 12,158 字（1.48 字/token），reasoning_details=无；r2 续写调用本身失败——“模型未返回有效文本（已用更大上限重试一次）”，r2 无任何 analyst/reviewer 文件落盘。",
+      "sync_rows": [],
+      "title": "推理 token 抢占输出上限：analyst 思考吃掉 completion 预算，正文几乎无处可写"
+    },
+    {
+      "fix": "驱动先行（Muse 桥接，拟议 v82 槽，第三次例外）：(a) _REF_PATH_RE 停用字符集加 `、` + 审计同类中文标点；(b) 报错行改分行列出；(c) 回归测试用真实引用句（run 94 r2、run 98 r2/r3）；再派 run 99 重做 T1 修复剩余三项。禁区：不碰 T8 洞、不抬预算、不开 E05、不改权限；过六锁。绕行办法退役：不得再以“指令要求模型避开 bug”作为交付路径的证明（新铁律）。",
+      "guard_status": "GUARDED",
+      "guard_test": "代码级守卫已进生产回归套件：v82 候选的测试（test_v82_citation_regex.py，17 个，md5 cb9e8e9a；真实 r2/r3 引用句回归：run 94 r2、run 98 r2/r3）随 v82 部署上线（2026-12-05 19:48），生产套件 488/488 含该测试；live 证明：run 99 r2 文档含 46 个 `、`，无一触发引用检查——精确复发已被拦住。本记录的知识补位部分不变。",
+      "id": "L-55",
+      "missing_test": "本次新增前：无——教训记录无对应条目，驱动无 `、` 回归测试。",
+      "root_cause": "t1_citation_check（dispatch.py:4351，v81 的 _REF_PATH_RE :4332）是确定性代码（V53），停用字符集有 `， 。 ； ：` 但无中文枚举顿号 `、`；analyst 用顿号并列写 ref/ 路径时，正则把 `ref/A、ref/B、ref/C` 抽成一条不存在的路径；报错行用 `、` join fabrication 列表，单条粘合路径在报错里伪装成多条编造路径。指令要求“每条 ref/ 路径独占一行”——analyst 四次独立违反（run 94 r2、探针 A 第 2 次 run、run 98 r2、run 98 r3），且 run 98 r2 文档第 190 行自称遵循、实际 4 处并列——自避声明不可信。54 条教训记录里没有这一条：run 94 死因首次出现时教训记录只补到 L-53；run 98 派单前 grep 引用/citation/_REF_PATH 零命中引用正则 bug 的记录。另有结构性陷阱：驳回反馈把粘合串逐字喂给下一轮，analyst 复制反驳即重新触发；门禁在审判修复自己的文档。",
+      "sources": "run 94 dispatch_steps + 工作目录原文（柒亲手 live 核实，2026-12-05 12:47，/tmp/repro_t1_regex.py）；run 98 dispatch_steps + 工作目录原文（柒亲手 live 核实；观察员报告 handover/obs-run98/LIVE-PAGE-PROOF-RUN98-20261205.md §3–§7，复现脚本 /tmp/repro_t1_run98.py）；生产 v81 dispatch.py:4332 _REF_PATH_RE、:4351 _t1_citation_check、:5926 报错行。",
+      "symptom": "run 94（2026-12-05 12:09–12:22，T1 门禁修复第一次重试）r2 首次出现 + run 98（2026-12-05 19:00–19:11，第四次重试）r2/r3 复发：run 98 r2 引用检查把 5 条真实存在的 ref/ 路径判为编造——实为 2 条粘合串（3 条路径粘合于文档第 11/212 行 + 2 条路径粘合于第 160 行）；r3 再败（第 16 行 5 条粘合 + 第 156 行 3 条粘合）；两轮复核员均称文档完整、可作 T2 输入。run 98 三轮成本 65,305 + 65,708 + 64,901 = 195,914；五次尝试累计 1,183,190，零候选。",
+      "sync_rows": "首批 29 行里没有；本次新增，见 §4。",
+      "title": "引用正则缺 `、`：analyst 用顿号并列的 ref/ 路径被粘成不存在的路径判编造"
+    },
+    {
+      "fix": "驱动先行（Muse 桥接，拟议 v83 槽，第四次例外）：存在性校验时处理“同词干简写”——该复合路径写法展开为两条分别验存在；须区分合法嵌套路径 `ref/dir/file.txt`（一段是一份文件）与简写（扩展名后直接跟 `/` + 裸扩展名）；回归测试用真实 run-99 r2 第 9 行；负向测试（真正不存在的路径仍判编造；合法嵌套路径仍解析为一条）；审计 analyst 在 run-99 r2 及既往文档里用过的其他紧凑写法，修复处理这一类，不是一次加一个字符。禁区：不碰 T8 洞、不抬预算、不开 E05、不改权限；过六锁。再派 run 100 重做 T1 修复剩余三项。",
+      "guard_status": "GUARDED",
+      "guard_test": "代码级守卫已进生产回归套件：v83 候选的测试（test_v83_timeout_citation.py，24 个，md5 7a089356；真实 run-99 r2 第 9 行回归 + 负向测试）随 v83 部署上线（2026-12-05 晚，部署报告落盘 22:30 CST），生产套件 512/512 含该测试；live 证明：run 100 的模型在证据引用上已不再用斜杠简写（两份快照一律分开写完整路径）——精确复发（证据引用用斜杠简写）已被拦住；提及变体见 L-58，不属本条。",
+      "id": "L-56",
+      "missing_test": "本次新增前：无——教训记录无对应条目，驱动无斜杠简写回归测试。",
+      "root_cause": "t1_citation_check（dispatch.py:4351，v82 的 _REF_PATH_RE :4332）只把 `、` 加入了停用字符集；analyst 换了一种紧凑写法——用斜杠简写 `ref/<词干>.<ext1>/<ext2>` 指两份同词干文件，正则把它抽成一条不存在的路径（复合路径写法，原文见 run 99 r2 文档第 9 行）。v82 修复的标点审计只枚举了两份 run-98 文档里已出现的粘合符（“唯一的粘合符是 `、`”），没见过斜杠写法。55 条教训记录里没有这一条：grep 斜杠/简写零命中——知识没进 1号收到的记录。结构性陷阱与 L-55 相同：门禁在审判修复自己的文档；逐个记号打补丁是打地鼠。",
+      "sources": "run 99 dispatch_steps + 工作目录原文（/root/one-os/deploys/103/，柒亲手 live 核实）；生产 v82 dispatch.py:4332 _REF_PATH_RE、:4351 _t1_citation_check、:4367 _t1_fabricated_lines。",
+      "symptom": "run 99（2026-12-05 20:08–21:03 左右，T1 门禁修复第五次重试）T1 任务 898 三振，无候选产出，81,256/300,000：r2 引用检查失败——编造路径实为 1 条斜杠简写串（文档第 9 行一条复合路径写法，指 platform-snapshot.txt 与 platform-snapshot.json 两份文件，两文件在 task-898/ref/ 里真实存在；原文见证据文件 RUN99-T1-R2-ANALYST.txt 第 9 行，不在此抄录）；文档实质完整（13,691 字、有附录 A、40 处 TC 标记，TC 一律 `[\"...\"]` 列表；复核员诊断摘录显示逐项回应了 run 94→run 98 五轮驳回）。v82 的顿号修复是有效的：文档含 46 个 `、`，无一触发检查；报错消息已是 v82 新分行格式。",
+      "sync_rows": "首批 29 行里没有；本次新增，见 §4。",
+      "title": "引用检查斜杠简写：analyst 用 `ref/A.txt/B` 指两份文件，正则把它判成一条不存在的路径"
+    },
+    {
+      "fix": "与斜杠简写同批桥接，同一个 v83 候选（两项小修复，一次部署）：`maf_execute` 内对 MAF 编排超时（APITimeoutError）做一次有界重试（同一 v81 续写重试的形状：至多一次、失败文案写明“已重试 1 次”）；测试用 mock 模拟“首次超时、重试成功”与“两次超时则干净失败”。禁区：不碰 T8 洞、不抬预算、不开 E05、不改权限；过六锁。注：例外适用范围的一次延伸（前三次例外都是“1号过不了门禁”；超时重试 1号理论上能过 T1）——如柒不同意，可把超时重试拆出，留待 run 100 由 1号做（#18 第 4 项），但 run 100 须接受无重试上场的超时风险。",
+      "guard_status": "GUARDED",
+      "guard_test": "代码级守卫已进生产回归套件：v83 候选的测试（test_v83_timeout_citation.py，24 个，md5 7a089356；mock：首次超时重试成功 / 两次超时干净失败）随 v83 部署上线（2026-12-05 晚，部署报告落盘 22:30 CST），生产套件 512/512 含该测试。live 证明待补：run 100 全程无超时，重试一次未行使——按本载荷定义（named test 在生产回归套件即 GUARDED）仍记 GUARDED，但 live 未证。",
+      "id": "L-57",
+      "missing_test": "本次新增前：无——教训记录无对应条目，驱动无 MAF 超时重试测试。",
+      "root_cause": "驱动对 MAF 编排超时没有重试路径。v81 的 gateway 重试上限（`_gateway_retry_caps` = `max(max_tokens*2, 8192)`）覆盖的是空回复，不覆盖超时；`maf_execute` 收到 APITimeoutError 即把轮次判失败。预算账本里早有 API 超时（6 笔 uncertain 预留），但那是 Codex 路径的结算不确定性；T1 轮次因超时直接判失败、无重试，是第一次。55 条教训记录里没有这一条：grep APITimeoutError/MAF 编排零命中；“超时”仅出现在 L-25（6 笔 uncertain 预留的结算不确定性），与“轮次因超时判失败、无重试”不是同一条——知识没进 1号收到的记录。",
+      "sources": "run 99 dispatch_steps（r1/r3，柒亲手 live 核实）；生产 v82 dispatch.py maf_execute（:5570）+ gateway _gateway_retry_caps（v81:105）。",
+      "symptom": "run 99（2026-12-05 20:08–21:03 左右）T1 任务 898 三振：r1 与 r3 均死于 MAF 编排失败——`OpenAIChatCompletionClient service failed to complete the prompt: Request timed out`（APITimeoutError），“未自动重试”，各 0 token，无文件落盘；三轮里只有 r2 做了实事（81,256）。两轮超时占三轮的 2/3，run 的有效尝试只剩一轮。",
+      "sync_rows": "首批 29 行里没有；本次新增，见 §4。",
+      "title": "MAF 编排超时无重试：APITimeoutError 直接判轮次失败，两轮 0 token 白白丢掉"
+    },
+    {
+      "fix": "驱动先行（Muse 桥接，拟议 v84 槽，第五次例外）：(a) 门禁提及免责——引用检查只判证据引用位置，提及/解释/驳回回应位置豁免；豁免规则须有可测定义（同行含否认词且无证据断言词时豁免）；对照测试用真实文件：run 100 r2 第 25 行、r3 第 16/141/165 行、r1 第 125 行须放行，run 99 r2 第 9 行（真正证据引用）须拦住；并核实检查对象（txt 还是 json）与求值顺序。(b) redo 回灌脱敏——redo 提示词不得把禁串原文还给模型，改述为“上一轮因引用了一条不存在的复合路径被驳回”并只列两份真实文件；redo 文本 grep 该串须为 0。(c) 指令卫生——指令本身不再逐字引用禁串，改用描述 + 文件:行号指针；下一轮指令须明令“正文任何位置不得写出该复合路径字符串本身，包括复述驳回意见时”。(d) 复核员须贴真实 grep 输出（并入门禁修复候选，单独验收项）。禁区：不碰 T8 洞、不抬预算、不开 E05、不改权限；过六锁。再派 run 101 重做 T1 修复剩余三项。只改指令文字禁令不够：run 100 的指令已有引用禁令 + 引用自查要求，模型在证据引用上已遵守，仍因提及被拦。",
+      "guard_status": "PARTIAL",
+      "guard_test": "本记录是知识补位（此前 57 条里没有）；代码级守卫由 v84 候选的测试提供（提及放行 / 真实引用拦住两组对照 + redo 脱敏 grep）。",
+      "id": "L-58",
+      "missing_test": "本次新增前：无——教训记录无对应条目，驱动无提及免责测试。",
+      "root_cause": "两处配合成自指循环。(a) 门禁上下文盲区：引用检查是纯字面正则（_REF_PATH_RE 逐字节未动），全文任何位置出现该复合路径写法即判编造，不分“作为证据引用”还是“提到并否认”。(b) redo 回灌：redo 提示词把上一轮门禁报错原文（含该复合路径写法）逐字回灌给模型；模型按指令“逐项回应驳回意见”时自然要写出被驳回的写法以说明已删除——一写即再触发。r2 1 处 → r3 3 处：越认真回应，命中越多。循环源头在我方：该复合路径写法最初是我方指令里引用的 run 99 证据（run 100 指令 §1 背景 + §6 禁令例文，DB 指令含该串 2 处，柒已核实）→ r1 文档第 125 行提到它 → 驱动把该串作为缺失声明写进 r2 的提示词 → r2 引用该标注行来解释 → 引用门判失败 → r3 的提示词拿到 r2 驳回原文 → r3 引用 3 次解释“已删除” → 再判失败。另：本教训记录的 L-56 在 run 100 派单时同样逐字引用了该串（症状/根因/修复三处），是指导类文件的又一载体——教训记录进 ref/ 即进模型上下文，指导类文件不得含触发串原文（本轮已洗白 L-56）。",
+      "sources": "run 100 dispatch_steps 1311–1313 + 工作目录原文（观察员报告 handover/obs-run100/OBS-RUN100-20261205.md，aeb4da1e；柒亲手 live 核实，2026-12-05 23:0x：DB 指令 2 处、r1:125 / r2:25 / r3:16,141,165 提及行、step 1312/1313 诊断触发）；生产 v83 dispatch.py _REF_PATH_RE（逐字节未动）+ redo 回灌（:3370 一带）+ 缺失声明逐字保留（:2053–2055）+ _CODEX_REF_SECTION_SPLIT_RE（:2041）。",
+      "symptom": "run 100（2026-12-05 22:36–22:54 CST，T1 门禁修复第六次重试）T1 任务 907 三振，无候选产出，212,994/300,000：r1 格式门失败（TC 散文式仅 2 条计分、无附录 A 记录——真短板）；r2/r3 引用门失败，但拦住的不是证据引用——模型已把两份快照分开写完整路径（r2 各 3 次、r3 各 5/4 次，md5 全对），门禁命中的是模型在回应驳回意见时提到该复合路径写法的文字：r2 仅 1 处（第 25 行“引用自查”段，明确说该串出现在本轮提示词的缺失标注行里、是系统提示词自身的异常措辞、本文档始终分别引用）；r3 共 3 处（第 16 行“驳回意见——已删除”、第 141 行表格“不存在，禁止引用”、第 165 行自查说明），全部明确标注不存在、禁止引用。r1 第 125 行同样有 1 处提及，但格式门先报、未走到引用门。v83 的复合路径诊断在 r2/r3 报错里正确触发（列出两份真实文件），但解不了这个循环；v83 超时重试本轮未行使（无超时）。复核员三轮全部漏检（只复述 analyst 自查，未 grep）。",
+      "sync_rows": "首批 29 行里没有；本次新增，见 §4。",
+      "title": "引用门提及触发 + redo 回灌自指循环：模型已改对证据引用，门禁拦的是回应驳回时提到的禁串文字"
+    },
+    {
+      "fix": "结构重设计（2026-12-05，STRUCTURAL-REDESIGN-20261205.md）+ 老板 23:56 新优先级：(1) 先合并已完成的候选代码（并集 v79 基底已过时 + v84 刚交付 c537ca49），冲突核对、不直接拼；(2) T8 先有效控制（1号可研究修复方案，漏洞仍能影响生产时不开放自主发布）；(3) 必要测试后优先部署维修路径 + 续跑，不等 T1 完整通过；(4) 验证 E01–E08 实际能力，现有授权内逐步启用；(5) 全部门禁误判 + 失败样本进测试库；(6) 续跑上线后优先恢复历史失败任务；(7) 九步分级交 1号在维修能力正常后研究优化（本设计只写交接要点）；(8) 能由 1号做的工作逐步交 1号。维修路径本身：repair_mode + grade 两列，维修模式下 T1 三道模型门改为确定性审计，裁决靠部门评审 + 回归门禁 + 独立验收；六锁一处不少。续跑 run 100（不新建 run 101）。禁区：不碰 T8、不抬预算、不开 E05、不改权限；过六锁。",
+      "guard_status": "PARTIAL",
+      "guard_test": "本记录是知识补位；代码级守卫由合并候选的测试提供（§5 语料 A–H 全组对照：引用提及放行/真编造拦住、格式短板败/合格过、redo 与缺失声明零禁串、续跑状态机）。",
+      "id": "L-59",
+      "missing_test": "本次新增前：无——教训记录无结构循环依赖条目，驱动无维修路径/分级测试。",
+      "root_cause": "五条链（结构重设计文档 §1，全是 dispatch.py live v83 实测）：(1) T1 文档唯一的交付路就是故障的门禁（主路与兜底重跑同一套门）；(2) 门禁上下文盲（引用检查全文抽取不分证据与提及；内容在场 (b)(d) 原文触发）；(3) 驱动三处把禁串写进提示词（指令原文 :7435、缺失声明 :4585、redo 反馈 :7668/:7799）；(4) 失败即整轮整项目作废（3 振 :79、基础任务 :7381、每次新项目 :454）；(5) 修门禁的路也要过门禁。根是不对称：门禁只查输出、不查输入；驱动自己注入禁串、再判模型输出里有禁串。",
+      "sources": "生产 v83 dispatch.py/workflow.py（结构重设计协调员 live 实测行号）+ run 94–100 观察员报告 + 23:29 重排决定；老板 23:43 结构重设计指令 + 23:56 新建设优先级。",
+      "symptom": "100 轮派单无一完整走完；run 94–100 七次 T1 修复共烧 1,477,440，零候选产出；门禁以 9 种机制拦住有效工作（run 100 的提及触发是第 9 次）。每次修好一个 bug（v80 拼接、v81 推理抢占、v82 引用正则、v83 斜杠诊断 + 超时重试），下一轮死在新机制上。老板 23:43 令：v84 修完后不许按老方式直接派 101 轮完整测试——这是架构循环依赖，不是加提示词或修某个禁串能解决的。",
+      "sync_rows": "首批 29 行里没有；本次新增，见 §4。",
+      "title": "结构循环依赖：修门禁的任务必须先过坏门禁，门禁是唯一的交付路且只查输出不查输入"
+    },
+    {
+      "fix": "路线（总协调员第十轮，2026-12-06，见计划“Run 100 续跑后的重新排期”决定 1）：(a) 对账先行——凭中转侧用量证据对 5 笔超时预留（本次 3 笔 349,248 + run 99 两笔 233,183，共 582,431）调 budget_reconcile：有真实用量 → known 按实结算；证实零生成 → none 全额退回；证据拿不到时核销与否由用户决定，不得自行按 none 结算，不得手改预算文件。(b) 门禁口径不改——核心安全门改动，须用户授权；排除未结算预留会让上限变事后。(c) 兜底——对账无法先行完成时，柒批准上限 500,000 → 600,000（建议数，覆盖最坏 555,752 + 8% 余量）后再续跑；对账完成则 500,000 已够（最坏 206,504）。(d) 降超时只调查（根因未定性；不得为降超时改 max_tokens）。禁区：不碰 T8、不抬预算（协调员只给建议）、不开 E05、不改权限；过六锁。下次续跑指令写死三项（TC3-2a 取 r3 分析员原文、TC3-2b 取 r3 复核员完整版、门禁求值顺序 live v85 :6388–:6420、TC 数量自查）；r2 的 70,944 文档只作证据、不作基线。",
+      "guard_status": "PARTIAL",
+      "guard_test": "本记录是知识补位（此前 59 条里没有）；代码级守卫待候选的测试（对账路径回归：uncertain 预留凭证据结算 known/none + 门禁计数含未结算预留的回归）。",
+      "id": "L-60",
+      "missing_test": "本次新增前：无——教训记录无对应条目，驱动无超时预留计数回归测试。",
+      "root_cause": "三处配合。(a) 每次超时重试是全新预留：_maf_execute_with_timeout_retry（live v85 dispatch.py :6020，_MAF_TIMEOUT_RETRIES = 2 :5990）每次重试调全新 maf_execute（全新预留、全新 relay 调用）；上限预留 allowed = max_tokens × (len(specs)+1)（maf.py :1342–1345），sequential 单调用 32,768（:3946），单笔预留 116,416；三次超时即三笔 349,248。(b) 超时结算一律 uncertain：maf.py 失败路径——真实调用失败 → uncertain，整笔保留 + pending，稍后对账，永不盲目退款；仅 4xx 证明无生成时才 none（_classify_error :491）；V39 口径：不得从缺失用量推断无成本。(c) 预算门按文件 used 计：_settled_run_spent（:7244）settled = 文件 used − baseline，取 max(驱动计数, settled)；文件 used 在预留时即已加上全额、结算前不扣回。docstring 明言保守计数是设计意图（R-2），不是 bug。另：对账函数 budget_reconcile（fused/room4_enforce.py :474）存在但无任何调用方（src/*.py 与 fused/*.py 里除定义外零调用）——现无端点、无驱动路径、无 CLI，对账只能由人在服务器上亲手执行；三笔新预留 key 各不相同（每次重试是新 run_id），同 key 拦截不影响下次续跑的新调用。",
+      "sources": "run 100 续跑 dispatch_steps 1315–1322 + 预算文件（pending 15 笔，live 核实）+ 观察员报告 handover/obs-run100-resume/OBS-RUN100-RESUME-20261206.md（柒按 live 数据补写）；生产 v85 dispatch.py _settled_run_spent（:7244）+ _review_loop（:7402）+ _MAF_TIMEOUT_RETRIES（:5990）+ _maf_execute_with_timeout_retry（:6020）+ maf.py 预留/结算（:1342–1345、:1436–1437）+ fused/room4_enforce.py budget_reserve（:332）/budget_settle（:382）/budget_reconcile（:474）/classify_call_error（:491）。",
+      "symptom": "run 100 续跑（2026-12-06 02:03–02:31 CST，steps 1315–1322）T1 任务 907：续跑第一次执行三次 MAF 超时（18:03/18:08/18:13 UTC，初次 + v83 的 2 次重试），各预留 116,416，合计 349,248，metered 均为 0；续跑实际步骤只花 170,665（执行 81,882 + dept 9,071 + quality 8,768 + 重做 70,944）；但审核循环预算门计数为 519,913（= 170,665 + 349,248）≥ 500,000 上限，在 r2 文档提交后的审核前停下（step 1322 原文“已用 519913 / 上限 500000”），终态 stopped_budget；run 行只记 383,659（原 212,994 + 170,665，不含预留）。r1 的 quality 失败是真短板（缺 TC3-2a/2b、门禁求值顺序未核实、TC 数自查有误：称 11 条、实 9 条）；r2 重做 70,944 已提交，审核没来得及跑。T1 修复总花费（生产表）1,997,353；生产剩余 3,286,430；pending 15 笔 823,151。",
+      "sync_rows": "首批 29 行里没有；本次新增，见 §4。",
+      "title": "超时预留计入预算：MAF 超时重试留下的 metered-0 预留被预算门计入已用，续跑在审核前停下"
+    }
+  ]
+}

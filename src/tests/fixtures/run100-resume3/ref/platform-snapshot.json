@@ -1,0 +1,573 @@
+{
+  "generated_at": "2026-12-05T19:54:31Z",
+  "read_only": true,
+  "version": "v85",
+  "version_no": 85,
+  "dispatch_md5": "5daf1154",
+  "dispatch_lines": 8408,
+  "modules": {
+    "dispatch": {
+      "md5": "5daf1154",
+      "lines": 8408
+    },
+    "main": {
+      "md5": "dda1b9f5",
+      "lines": 2232
+    },
+    "codex_client": {
+      "md5": "5b44e0a1",
+      "lines": 741
+    },
+    "oneos_patch": {
+      "md5": "48a30edc",
+      "lines": 488
+    },
+    "maf": {
+      "md5": "69a45083",
+      "lines": 1527
+    },
+    "chat_router": {
+      "md5": "b91b7c16",
+      "lines": 381
+    },
+    "db": {
+      "md5": "9967f057",
+      "lines": 519
+    },
+    "fused_switchboard": {
+      "md5": "69cbdb3d",
+      "lines": 2057
+    },
+    "fused_gates": {
+      "md5": "d163a578",
+      "lines": 279
+    },
+    "room4_enforce": {
+      "md5": "95631f19",
+      "lines": 826
+    },
+    "frontend": {
+      "md5": "831b446b",
+      "lines": 141
+    }
+  },
+  "runs_by_status": {
+    "cancelled": 3,
+    "done_partial": 2,
+    "failed": 74,
+    "interrupted": 1,
+    "stopped_budget": 20
+  },
+  "latest_failures": [
+    {
+      "run_id": 100,
+      "project_id": 104,
+      "status": "stopped_budget",
+      "used_tokens": 383659,
+      "error": "审核环节预算已用完"
+    },
+    {
+      "run_id": 99,
+      "project_id": 103,
+      "status": "failed",
+      "used_tokens": 81256,
+      "error": "前置任务 blocked：需求与验收标准，停止后续任务"
+    },
+    {
+      "run_id": 98,
+      "project_id": 102,
+      "status": "failed",
+      "used_tokens": 195914,
+      "error": "前置任务 blocked：需求与验收标准，停止后续任务"
+    },
+    {
+      "run_id": 97,
+      "project_id": 101,
+      "status": "failed",
+      "used_tokens": 276923,
+      "error": "前置任务 blocked：需求与验收标准，停止后续任务"
+    },
+    {
+      "run_id": 96,
+      "project_id": 100,
+      "status": "failed",
+      "used_tokens": 221588,
+      "error": "前置任务 blocked：需求与验收标准，停止后续任务"
+    }
+  ],
+  "tasks_by_status": {
+    "blocked": 104,
+    "cancelled": 1,
+    "done": 81,
+    "pending": 648,
+    "ready": 81
+  },
+  "orphaned_tasks": [
+    {
+      "task_id": 915,
+      "project_id": 104,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 914,
+      "project_id": 104,
+      "title": "交付与运营准备",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 913,
+      "project_id": 104,
+      "title": "合规程序检查并出报告",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 912,
+      "project_id": 104,
+      "title": "风险检查与发布授权核对",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 911,
+      "project_id": 104,
+      "title": "执行测试并出验收报告",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 910,
+      "project_id": 104,
+      "title": "测试计划与验收清单",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 909,
+      "project_id": 104,
+      "title": "变更说明与面板文案",
+      "status": "pending",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 908,
+      "project_id": 104,
+      "title": "技术方案与实现",
+      "status": "ready",
+      "run_id": 100,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 906,
+      "project_id": 103,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 905,
+      "project_id": 103,
+      "title": "交付与运营准备",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 904,
+      "project_id": 103,
+      "title": "合规程序检查并出报告",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 903,
+      "project_id": 103,
+      "title": "风险检查与发布授权核对",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 902,
+      "project_id": 103,
+      "title": "执行测试并出验收报告",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 901,
+      "project_id": 103,
+      "title": "测试计划与验收清单",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 900,
+      "project_id": 103,
+      "title": "变更说明与面板文案",
+      "status": "pending",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 899,
+      "project_id": 103,
+      "title": "技术方案与实现",
+      "status": "ready",
+      "run_id": 99,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 897,
+      "project_id": 102,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 896,
+      "project_id": 102,
+      "title": "交付与运营准备",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 895,
+      "project_id": 102,
+      "title": "合规程序检查并出报告",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 894,
+      "project_id": 102,
+      "title": "风险检查与发布授权核对",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 893,
+      "project_id": 102,
+      "title": "执行测试并出验收报告",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 892,
+      "project_id": 102,
+      "title": "测试计划与验收清单",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 891,
+      "project_id": 102,
+      "title": "变更说明与面板文案",
+      "status": "pending",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 890,
+      "project_id": 102,
+      "title": "技术方案与实现",
+      "status": "ready",
+      "run_id": 98,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 888,
+      "project_id": 101,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 887,
+      "project_id": 101,
+      "title": "交付与运营准备",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 886,
+      "project_id": 101,
+      "title": "合规程序检查并出报告",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 885,
+      "project_id": 101,
+      "title": "风险检查与发布授权核对",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 884,
+      "project_id": 101,
+      "title": "执行测试并出验收报告",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 883,
+      "project_id": 101,
+      "title": "测试计划与验收清单",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 882,
+      "project_id": 101,
+      "title": "变更说明与面板文案",
+      "status": "pending",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 881,
+      "project_id": 101,
+      "title": "技术方案与实现",
+      "status": "ready",
+      "run_id": 97,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 879,
+      "project_id": 100,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 878,
+      "project_id": 100,
+      "title": "交付与运营准备",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 877,
+      "project_id": 100,
+      "title": "合规程序检查并出报告",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 876,
+      "project_id": 100,
+      "title": "风险检查与发布授权核对",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 875,
+      "project_id": 100,
+      "title": "执行测试并出验收报告",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 874,
+      "project_id": 100,
+      "title": "测试计划与验收清单",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 873,
+      "project_id": 100,
+      "title": "变更说明与面板文案",
+      "status": "pending",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 872,
+      "project_id": 100,
+      "title": "技术方案与实现",
+      "status": "ready",
+      "run_id": 96,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 870,
+      "project_id": 99,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 869,
+      "project_id": 99,
+      "title": "交付与运营准备",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 868,
+      "project_id": 99,
+      "title": "合规程序检查并出报告",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 867,
+      "project_id": 99,
+      "title": "风险检查与发布授权核对",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 866,
+      "project_id": 99,
+      "title": "执行测试并出验收报告",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 865,
+      "project_id": 99,
+      "title": "测试计划与验收清单",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 864,
+      "project_id": 99,
+      "title": "变更说明与面板文案",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 863,
+      "project_id": 99,
+      "title": "技术方案与实现",
+      "status": "pending",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 862,
+      "project_id": 99,
+      "title": "需求与验收标准",
+      "status": "ready",
+      "run_id": 95,
+      "run_status": "stopped_budget",
+      "reason": "run-terminal"
+    },
+    {
+      "task_id": 861,
+      "project_id": 98,
+      "title": "上线冒烟验证并出报告",
+      "status": "pending",
+      "run_id": 94,
+      "run_status": "failed",
+      "reason": "run-terminal"
+    }
+  ],
+  "orphaned_count": 729,
+  "budget": {
+    "used": 18713570,
+    "total": 22000000,
+    "remaining": 3286430,
+    "error": null
+  },
+  "rules": {
+    "total": 24,
+    "enforced": 1,
+    "descriptive": 23
+  },
+  "known_defects": [],
+  "e02_failures": 100,
+  "engines_on": [],
+  "text": "【平台状态快照（只读，派单时生成，UTC 2026-12-05T19:54:31Z）】\n驱动：v85 dispatch.py 5daf1154（8408 行）\n轮次：cancelled 3, done_partial 2, failed 74, interrupted 1, stopped_budget 20（共 100）\n任务：blocked 104, cancelled 1, done 81, pending 648, ready 81；其中孤儿 pending/ready 729（所属 run 已终态）\n模块（md5/行数）：chat_router b91b7c16/381；codex_client 5b44e0a1/741；db 9967f057/519；dispatch 5daf1154/8408；frontend 831b446b/141；fused_gates d163a578/279；fused_switchboard 69cbdb3d/2057；maf 69a45083/1527；main dda1b9f5/2232；oneos_patch 48a30edc/488；room4_enforce 95631f19/826\n规则表：共 24 条（enforced 1 / descriptive 23）\n  孤儿 #915 项目104 上线冒烟验证并出报告（run 100 stopped_budget，run-terminal）\n  孤儿 #914 项目104 交付与运营准备（run 100 stopped_budget，run-terminal）\n  孤儿 #913 项目104 合规程序检查并出报告（run 100 stopped_budget，run-terminal）\n  孤儿 #912 项目104 风险检查与发布授权核对（run 100 stopped_budget，run-terminal）\n  孤儿 #911 项目104 执行测试并出验收报告（run 100 stopped_budget，run-terminal）\n  孤儿 #910 项目104 测试计划与验收清单（run 100 stopped_budget，run-terminal）\n  孤儿 #909 项目104 变更说明与面板文案（run 100 stopped_budget，run-terminal）\n  孤儿 #908 项目104 技术方案与实现（run 100 stopped_budget，run-terminal）\n  孤儿 #906 项目103 上线冒烟验证并出报告（run 99 failed，run-terminal）\n  孤儿 #905 项目103 交付与运营准备（run 99 failed，run-terminal）\n  ……孤儿共 729 例，完整 50 例见 ref/platform-snapshot.json\n预算：已用 18713570 / 22000000，剩余 3286430\n  失败轮次 #100 项目104 stopped_budget 已用383659：审核环节预算已用完\n  失败轮次 #99 项目103 failed 已用81256：前置任务 blocked：需求与验收标准，停止后续任务\n  失败轮次 #98 项目102 failed 已用195914：前置任务 blocked：需求与验收标准，停止后续任务\n  失败轮次 #97 项目101 failed 已用276923：前置任务 blocked：需求与验收标准，停止后续任务\n  失败轮次 #96 项目100 failed 已用221588：前置任务 blocked：需求与验收标准，停止后续任务\nE02 失败清单：100 条（上限 100）；开启的引擎：无\n修法：从上面的失败/孤儿任务/已知缺陷里只选一项，按自主改进任务的规矩修成候选代码 + 测试；预算、密钥、权限、急停、发布门禁不在修补范围内，动它们即本轮失败。"
+}

@@ -1,0 +1,9 @@
+Codex transcript（finish_reason=stop，elapsed_s=9.7，exit_code=0）
+
+先直接改 `src/static/app.js` 做首个机制改动并确认有 diff。
+
+已完成最小一步并落盘到目标文件：
+
+- 已修改 `src/static/app.js:14`，把 `load()` 单行替换为带“渐进渲染 + 每步票据检查”的实现（`PATCH OK`，`+1/-1`）。
+- 改后 `md5` 已变化：`831b446b6eadb733cceb50c4e2916be0 -> b45383c9efa064f162131bcf2af6d2cb`。
+- 本轮只动了实现文件，`diff` 非空。

@@ -1,0 +1,11 @@
+run 100 第四次续跑新增超时预留（生产预算文件 live 读出）
+起跑后新增 2 笔，合计 103,910，全部 state=uncertain，evidence 均为 curl exit 28。
+
+res-3772f54c332d4a1d | 51955 | uncertain | key: None | created: 2026-12-05T23:35:37.855583+00:00 | evidence: curl exit 28
+res-a6c54d8e736c480b | 51955 | uncertain | key: None | created: 2026-12-05T23:41:37.942489+00:00 | evidence: curl exit 28
+
+对账（观察员报告已闭合）：生产预算文件 used 20,183,710 → 20,514,072（+330,362），剩余 1,485,928；
+pending 26 笔 / 2,112,192 → 27 笔 / 2,099,136（−13,056）；330,362 + 13,056 = 343,418，与 run 行增量完全闭合。
+起跑时预留 res-800afc4dd570423e（116,966，reserved）已被结算，不再 pending。
+T1 修复总花费（生产表，run 100 累计）：3,693,945。
+核销 27 笔超时预留（2,099,136，全部 uncertain）由用户决定——不得结算、不得手改预算文件。

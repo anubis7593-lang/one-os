@@ -1,0 +1,19 @@
+Codex transcript（finish_reason=stop，elapsed_s=13.0，exit_code=0）
+
+先做第 1 轮要求：先校验 `app.js` 基线 md5，再按指定机制只改该文件并做 grep 自证。
+
+已按第 1 轮完成并落盘，仅改 `src/static/app.js`。
+
+- 基线校验：改前 md5 为 `831b446b6eadb733cceb50c4e2916be0`（匹配指令）。
+- 补丁结果：`PATCH OK`，`src/static/app.js` 变更为 `+2/-1`，改后 md5 `9e2329eda8b545e1b033a6f3953a3e79`。
+- 渐进渲染：在 `load()` 中加入“每次关键数据到达后先票据检查再 `render()`”，包含 `/overview` 后、项目详情后及后续各次获取后。
+- 最终票据检查：末尾保留原有 `render()` 且其前有 `if(ticket!==sequence)return;`。
+- 自动刷新：文件末尾新增 `setInterval(load,30000);`（仅 1 处，且在 `load()` 外部，随初始化只装一次）。
+
+源码定位：
+- `src/static/app.js:14`（`load()` 单行已改为渐进渲染 + 多处票据检查 + 末尾最终检查）
+- `src/static/app.js:141`（`setInterval(load,30000);`）
+
+grep 自证：
+- `setInterval(load,30000)`：1 处（`src/static/app.js:141`）
+- `if(ticket!==sequence)return;render()`：在 `load()` 内多处在场（含末尾最终调用前一处）

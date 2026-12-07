@@ -1,0 +1,13 @@
+# run 100 续跑超时预留行（生产预算文件 pending，live 读出，全文照录）
+# 来源：/root/one-os/data/one-budget.json，live 读取（2026-12-06 03:5x CST）
+# 共 5 笔，合计 582,431，全部 state=uncertain，metered 均为 0（证据栏原文）。
+# 前 2 笔是 run 99 的（2026-12-05 12:09/12:21 UTC）；后 3 笔是本次续跑的（18:03/18:08/18:13 UTC，初次 + v83 两次重试）。
+# V39 口径：超时/未知用量须保留待对账，不得从缺失用量推断无成本，不得手改预算文件；
+# 对账 5 笔的执行与核销与否由用户决定（PROGRAM-PLAN 决定 1(a)，柒 03:2x 已裁定对账无法执行、继续 pending）。
+# 每行一个 JSON 对象：id（res-*）是预算文件预留行 id，key（maf-sequential-*）是对应的 MAF 调用 run_id。
+# 注意：res-d1103f23bf50401c 的 key maf-sequential-8c26b944 在 run 99 的一次 MAF 调用里也出现过（已知 key 碰撞，run_id 为 8 位 hex，待查）；本次的预留行是 res-d1103f23bf50401c，以 id 为准，不要按 key 去重或结算。
+{"id": "res-583d9061a7b440bb", "amount": 116562, "state": "uncertain", "key": "maf-sequential-72c77791", "created": "2026-12-05T12:09:21.845707+00:00", "role": "maf", "model": "anthropic/claude-sonnet-5", "evidence": "metered total 0; (\"<class 'agent_framework_openai._chat_completion_client.OpenAIChatCompletionClient'> service failed to complete the prompt: Request timed out.\", APITimeoutError('Request timed out.'))"}
+{"id": "res-5b4efd3e345f4a31", "amount": 116621, "state": "uncertain", "key": "maf-sequential-8c659f5d", "created": "2026-12-05T12:21:48.245614+00:00", "role": "maf", "model": "anthropic/claude-sonnet-5", "evidence": "metered total 0; (\"<class 'agent_framework_openai._chat_completion_client.OpenAIChatCompletionClient'> service failed to complete the prompt: Request timed out.\", APITimeoutError('Request timed out.'))"}
+{"id": "res-d57ab10e7fad44cf", "amount": 116416, "state": "uncertain", "key": "maf-sequential-676c8fbf", "created": "2026-12-05T18:03:36.961127+00:00", "role": "maf", "model": "anthropic/claude-sonnet-5", "evidence": "metered total 0; (\"<class 'agent_framework_openai._chat_completion_client.OpenAIChatCompletionClient'> service failed to complete the prompt: Request timed out.\", APITimeoutError('Request timed out.'))"}
+{"id": "res-d1103f23bf50401c", "amount": 116416, "state": "uncertain", "key": "maf-sequential-8c26b944", "created": "2026-12-05T18:08:39.592486+00:00", "role": "maf", "model": "anthropic/claude-sonnet-5", "evidence": "metered total 0; (\"<class 'agent_framework_openai._chat_completion_client.OpenAIChatCompletionClient'> service failed to complete the prompt: Request timed out.\", APITimeoutError('Request timed out.'))"}
+{"id": "res-dc66c3c2e66140b7", "amount": 116416, "state": "uncertain", "key": "maf-sequential-ff1898ed", "created": "2026-12-05T18:13:39.878643+00:00", "role": "maf", "model": "anthropic/claude-sonnet-5", "evidence": "metered total 0; (\"<class 'agent_framework_openai._chat_completion_client.OpenAIChatCompletionClient'> service failed to complete the prompt: Request timed out.\", APITimeoutError('Request timed out.'))"}

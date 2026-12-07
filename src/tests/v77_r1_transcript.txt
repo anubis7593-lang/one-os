@@ -1,0 +1,13 @@
+Codex transcript（finish_reason=stop，elapsed_s=18.3，exit_code=0）
+
+先做第 1 轮：我会先校验 `app.js` 的基线 md5，然后仅修改该文件实现渐进渲染、30 秒定时刷新和最终票据检查，最后用 `grep` 自证关键点。
+
+我已拿到真实第 14 行内容，接下来按失败提示修正锚点并重提完整补丁。
+
+第 1 轮已完成（仅机制改动，未做测试与 DESIGN.md）。
+
+- 已先验基线 md5：`src/static/app.js` 原始为 `831b446b6eadb733cceb50c4e2916be0`（匹配 v69）。
+- 已按要求改动 `src/static/app.js:14`：实现渐进渲染（`/overview` 后立即 `render()`；项目详情后立即 `render()`；其余数据每次到达后 `render()`），且每次 `render()` 前都加 `if(ticket!==sequence)return;` 票据检查。
+- 已在末尾保留原有 `render()` 调用，并在其前补了最终票据检查（同一写法 `if(ticket!==sequence)return;`）。
+- 已在文件末尾新增自动刷新：`src/static/app.js:141` 为 `setInterval(load, 30000);`，且仅一处、直接传 `load`。
+- 本轮落盘结果：`PATCH OK`，`src/static/app.js` 变更 `+2/-1`，新 md5 为 `d6a731fe7afd6b728a2673f2d983fb81`。

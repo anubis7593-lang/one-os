@@ -1,0 +1,20 @@
+Codex transcript（finish_reason=stop，elapsed_s=19.7，exit_code=0）
+
+先补齐本轮要求：我将先校验 `app.js` 的 md5 与现状，再新增 `DESIGN.md` 并做必要核对（不改代码逻辑）。
+
+继续完成第3轮交付：现在落盘新增 `DESIGN.md`，再做 grep 与变更清单核对。
+
+已按第 3 轮完成落盘，本轮仅新增文档、未改实现代码。
+
+**本轮交付**
+- 新增 `DESIGN.md:1`（已写明改动位置、接线方式、验证方式、未证实项）。
+
+**核对结果**
+- `src/static/app.js` md5 符合本轮口径：`9e2329eda8b545e1b033a6f3953a3e79`。
+- `setInterval(load,30000)` 在场且仅一处：`src/static/app.js:141`。
+- 末尾最终票据检查在场：`src/static/app.js:14`（`if(ticket!==sequence)return;render()`）。
+- 第 2 轮测试文件在场：`src/tests/test_live_page_app_js.py:1`。
+
+**说明**
+- 本轮未运行 `pytest`（按指令由派单系统独立验证）。
+- 由于当前目录不是 git 仓库，无法提供 `git diff` 形态；本轮磁盘实改为新增 `DESIGN.md`。

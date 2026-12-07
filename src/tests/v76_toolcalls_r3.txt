@@ -1,0 +1,176 @@
+Codex 工具调用（本轮，共 3 次）
+1. exec_command（item_2）
+   参数：/bin/bash -lc 'md5sum src/static/app.js && ls -la src/tests || true && ls -la'
+   结果：5c2defec567472a039e8b8d186739b89  src/static/app.js
+ls: cannot access 'src/tests': No such file or directory
+total 224
+drwxr-sr-x 8 root nogroup  4096 Dec  4 21:41 .
+drwxr-sr-x 4 root nogroup  4096 Dec  4 21:40 ..
+dr-xr-xr-x 2 root root       40 Dec  4 21:41 .agents
+dr-xr-xr-x 2 root root       40 Dec  4 21:41 .aws
+dr-xr-xr-x 2 root root       40 Dec  4 21:41 .codex
+dr-xr-xr-x 2 root root       40 Dec  4 21:41 .git
+-rw-r--r-- 1 root nogroup  3216 Dec  4 21:41 oneos.patch
+-rw-r--r-- 1 root nogroup 17976 Dec  4 21:41 oneos_patch.py
+drwxr-sr-x 2 root nogroup  4096 Dec  4 21:37 ref
+drwxr-sr-x 3 root nogroup  4096 Dec  4 21:41 src
+-rw-r--r-- 1 root nogroup  2839 Dec  4 21:41 t1-doc.md
+-rw-r--r-- 1 root nogroup 29505 Dec  4 21:41 task-800-codex-prompt-r1.txt
+-rw-r--r-- 1 root nogroup 32581 Dec  4 21:41 task-800-codex-prompt-r2.txt
+-rw-r--r-- 1 root nogroup 30319 Dec  4 21:41 task-800-codex-prompt-r3.txt
+-rw-r--r-- 1 root nogroup 30319 Dec  4 21:41 task-800-codex-prompt.txt
+-rw-r--r-- 1 root 
+   exit 0
+2. exec_command（item_4）
+   参数：/bin/bash -lc "sed -n '1,220p' src/static/app.js"
+   结果：'use strict';
+const $=id=>document.getElementById(id), make=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=String(txt);if(cls)e.className=cls;return e};
+const add=(parent,...nodes)=>{for(const n of nodes)parent.append(n);return parent};
+const button=(txt,fn,cls)=>{const b=make('button',txt,cls);b.type='button';b.addEventListener('click',fn);return b};
+const panel=(title)=>add(make('section'),make('h3',title));
+const status={pending:'待命',ready:'待领取',running:'工作中',review:'待审核',done:'已验收',escalated:'待上级处理',blocked:'待人工'};
+const dispatchStatus={running:'运行中',done:'已完成',done_partial:'已交付（部分待人工）',failed:'失败',stopped_budget:'预算停止',waiting_user:'等用户确认',cancelled:'已取消',interrupted:'已中断',stopped:'已紧急停止'};
+let overview=null, detail=null, selected=null, view='总览', costsData=null, modelsList=null, n8nStatus=null, codexStatus=null, codexLastRun=null, mafStatus=null, n8nData=null, n8nTemplates=null, n8nEvents=null, perfData=null, swData=null, deploysData=null, re
+   exit 0
+3. exec_command（item_5）
+   参数：/bin/bash -lc "mkdir -p src/tests && cat > oneos.patch <<'ONEOS_PATCH'
+*** Begin Patch
+*** Add File: src/tests/test_live_page_v69_mechanism.py
++from pathlib import Path
++
++
++def _read_app_js() -> str:
++    return Path(\"src/static/app.js\").read_text(encoding=\"utf-8\")
++
++
++def test_tc1_progressive_render_after_detail_before_last_await():
++    src = _read_app_js()
++    detail_idx = src.index(\"const p=selected,d=p?await api('/projects/'+p):null;\")
++    first_render_idx = src.index(\"detail=d;if(ticket"'!==sequence)return;render();")
++    last_await_idx = src.rindex("iterData=await api('"'/iter/runs').catch(()=>null);\")
++    assert detail_idx < first_render_idx < last_await_idx
++
++
++def test_tc2_interval_exists_once_and_is_30s_direct_load():
++    src = _read_app_js()
++    assert src.count(\"setInterval(load, 30000)\") == 1
++
++
++def test_tc3_render_keeps_eight_pages_and_panel_functions_present():
++    src = _read_app_js()
++    assert \"const pages=['总览','项目中心','任务调度','组织管理','知识经验','资源中心','系统设置','系统迭代'];\" in src
++    assert \"m.append(hero(),homeProjects(),charts(),chat())\" in src
++    assert \"add(m,p,dispatchPanel(),deployPanel(),chat())\" in src
++    assert \"m.append(taskList(),switchboardPanel(),pendingPanel())\" in src
++    assert \"m.append(org(),recruitPanel(),perfPanel())\" in src
++    assert \"m.append(knowledgeList())\" in src
++    assert \"add(m,resources(),n8nPanel(),codexPanel(),assetList(),costs())\" in src
++    assert \"m.append(iterations())\" in src
++    assert \"else m.append(settings())\" in src
++    for fn_name in [
++        \"function hero()\",
++        \"function homeProjects()\",
++        \"function charts()\",
++        \"function chat()\",
++        \"function dispatchPanel()\",
++        \"function deployPanel()\",
++        \"function taskList()\",
++        \"function switchboardPanel()\",
++        \"function pendingPanel()\",
++        \"function org()\",
++        \"function recruitPanel()\",
++        \"function perfPanel()\",
++        \"function knowledgeList()\",
++        \"function resources()\",
++        \"function n8nPanel()\",
++        \"function codexPanel()\",
++        \"function assetList()\",
++        \"function costs()\",
++        \"function iterations()\",
++        \"function settings()\",
++    ]:
++        assert fn_name in src
++
++
++def test_tc4_final_ticket_guard_before_tail_render_and_direct_interval_callback():
++    src = _read_app_js()
++    assert \"if(ticket"'!==sequence)return;render()}catch(e){toast(e.message)}}" in src
++    assert src.count("setInterval(load, 30000)") == 1
++
++
++def test_tc5_non_critical_calls_keep_catch_null_except_overview_and_detail():
++    src = _read_app_js()
++    assert "const o=await api('"'/overview');\" in src
++    assert \"const p=selected,d=p?await api('/projects/'+p):null;\" in src
++    catch_count = src.count(\".catch(()=>null)\")
++    assert catch_count >= 20
++
+*** End Patch
+ONEOS_PATCH
+python3 oneos_patch.py oneos.patch && cat > DESIGN.md <<'EOF'
+# 技术方案与实现（T2 第3轮）
+
+## 改动范围与边界
+- 目标文件："'`src/static/app.js`（已在前轮完成机制改动，本轮不再改代码逻辑）。
+- 测试文件：`src/tests/test_live_page_v69_mechanism.py`（本轮补齐 TC1–TC5 源码级断言）。
+- 文档文件：`DESIGN.md`（本文件）。
+- 未改动项：`src/static/index.html`、样式、接口路径、端点定义、其余业务文件。
+
+## 机制接线（以当前磁盘实况为准）
+1. 渐进渲染接线（`src/static/app.js`）
+   - `load()` 内在 `/overview` 到达并通过票据检查后触发一次 `render()`。
+   - 项目详情 `/projects/{id}` 到达并通过票据检查后再触发一次 `render()`。
+   - 后续每个数据分支（如 `/stats/costs`、`/models`、`/n8n/*`、`/dispatch/runs`、`/iter/*`）在完成后均执行“票据检查 + render()”。
+   - 保留末尾原有 `render()`，并在其前新增最终票据检查，避免旧轮次覆盖新渲染。
+
+2. 自动刷新接线（`src/static/app.js`）
+   - 文件末尾为：`load();setInterval(load, 30000);`
+   - 定时器回调直接传 `load`，未包匿名函数，未新增在途状态变量。
+   - 定时器定义位于文件末尾初始化区域，不在 `load()` 内部，确保仅装配一次。
+
+## 核对与验证方法（源码级）
+1. 磁盘门禁核对
+   - `src/static/app.js` 当前 md5：`5c2defec567472a039e8b8d186739b89`（与本轮基线口径一致）。
+   - 测试文件在场：`src/tests/test_live_page_v69_mechanism.py`。
+   - 设计文档在场：`DESIGN.md`。
+
+2. grep 核查点
+   - `setInterval(load, 30000)` 在场且仅一处。
+   - `if(ticket!==sequence)return;render()` 末尾兜底检查在场。
+   - `load()` 内存在多处“单次数据到达后 render()”调用点。
+
+3. pytest 说明
+   - 本轮按指令仅落盘测试文件，不在执行器侧运行 pytest。
+   - 由派单系统在工作目录内独立运行并记录日志。
+
+## TC 映射（测试文件内实现）
+- TC1：断言“详情后首个 render 位于最后一个 await 前”（源码顺序）。
+- TC2：断言 `setInterval(load, 30000)` 唯一存在。
+- TC3：断言八页定义与 `render()` 面板路由仍在，关键面板函数定义未删除。
+- TC4：断言末尾 `render()` 前存在最终票据检查，且定时器回调是直接 `load`。
+- TC5：断言 `/overview` 与项目详情保留关键调用形式，其余非关键调用保留 `.catch(()=>null)`（计数下界）。
+
+## 变更记录
+- `src/static/app.js`：本轮未改（承接前轮机制改动）。
+- `src/tests/test_live_page_v69_mechanism.py`：新增，含 TC1–TC5 五个独立测试。
+- `DESIGN.md`：新增。
+
+## 回滚方案
+- 仅回滚新增文件：删除 `src/tests/test_live_page_v69_mechanism.py` 与 `DESIGN.md`。
+- 若需回滚机制改动，恢复 `src/static/app.js` 到前一稳定版本并重新验证票据与刷新逻辑。
+
+## 未证实项（需部署后验证）
+- 浏览器端“仪表盘提前出现”的真实体感时序。
+- 30 秒自动刷新在弱网、慢接口、多标签并发下的行为表现。
+- 旧轮次在真实并发时序下不覆盖新渲染（生产环境联调验证）。
+EOF
+
+grep -n "setInterval(load, 30000)" src/static/app.js
+grep -n "if(ticket!==sequence)return;render()" src/static/app.js
+md5sum src/static/app.js
+ls -la src/tests
+ls -la DESIGN.md'
+   结果：PATCH FAIL：第 3 行：补丁行在文件头 / hunk 外：'+from pathlib import Path'
+140:$('new').onclick=newProject;$('upload').onclick=upload;$('newknowledge').onclick=newKnowledge;$('refresh').onclick=load;$('cancel').onclick=()=>$('dialog').close();$('token').onclick=()=>modal('访问设置',`<input id="tok" placeholder="粘贴访问令牌" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px"><button class="btn" id="saveAccess" style="margin-top:8px">保存</button>`);$('saveAccess').onclick=saveAccess;load();setInterval(load, 30000);
+14:async function load(){const ticket=++sequence;try{const o=await api('/overview');if(ticket!==sequence)return;overview=o;if(ticket!==sequence)return;render();costsData=await api('/stats/costs').catch(()=>null);if(ticket!==sequence)return;render();modelsList=await api('/models').catch(()=>null);if(ticket!==sequence)return;render();if(!o.projects.some(p=>p.id===selected))selected=o.projects[0]?.id??null;const p=selected,d=p?await api('/projects/'+p):null;if(ticket!==sequence)r
+   exit 2
