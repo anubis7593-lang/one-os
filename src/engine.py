@@ -38,6 +38,10 @@ CODEX_TIMEOUT_S = int(os.getenv("ONE_ENGINE_CODEX_TIMEOUT", "1800"))
 TEST_TIMEOUT_S = int(os.getenv("ONE_ENGINE_TEST_TIMEOUT", "900"))
 PLANNER_MODEL = os.getenv("ONE_ENGINE_PLANNER", "anthropic/claude-opus-5-5")
 REVIEWER_MODEL = os.getenv("ONE_ENGINE_REVIEWER", "anthropic/claude-sonnet-5")
+# Fallbacks: one model returning empty/erroring must not fail a job
+# (run 110: the reviewer returned empty text twice and the job died).
+PLANNER_MODELS = [PLANNER_MODEL, "openai/gpt-6.2-sol", "anthropic/claude-sonnet-5"]
+REVIEWER_MODELS = [REVIEWER_MODEL, "anthropic/claude-opus-5-5", "openai/gpt-6.2-sol"]
 CODER_EFFORT = os.getenv("ONE_ENGINE_EFFORT", "medium")
 PYTHON = os.getenv("ONE_ENGINE_PYTHON", "/root/one-os/.venv/bin/python")
 DIFF_REVIEW_CHARS = 60000
@@ -69,6 +73,27 @@ COPY_IGNORE = shutil.ignore_patterns(
 
 class EngineError(Exception):
     pass
+
+
+def ask_any(job, prompt, models, role, max_tokens):
+    """gateway.ask with model fallback. Returns (text, model). Raises
+    Stop('interrupted') when every model failed: the job is paused and
+    the autonomy loop resumes it later, instead of failing it."""
+    from . import gateway
+    errors = []
+    for m in dict.fromkeys(models):
+        job.check_stop()
+        try:
+            text, total = gateway.ask(prompt, model=m, project_id=job.pid, role=role, max_tokens=max_tokens)
+            job.add_tokens(total)
+            if text and text.strip():
+                return text, m
+            errors.append("%s: 空回复" % m)
+        except gateway.GatewayError as e:
+            if "紧急停止" in str(e) or "预算" in str(e):
+                raise
+            errors.append("%s: %s" % (m, str(e)[:200]))
+    raise Stop("interrupted", "模型暂时都不可用，任务暂停，稍后自动续跑：%s" % "；".join(errors))
 
 
 class Stop(Exception):
@@ -258,12 +283,10 @@ PLAN_PROMPT = """你是 ONE-OS（1号，一个自主 AI 公司系统）的总规
 def plan(job):
     if job.state.get("plan"):
         return job.state["plan"]
-    from . import gateway
     job.check_stop()
-    text, total = gateway.ask(PLAN_PROMPT.format(instruction=job.instruction[:30000]),
-                              model=PLANNER_MODEL, project_id=job.pid, role="maker",
-                              max_tokens=4000)
-    job.add_tokens(total)
+    text, model = ask_any(job, PLAN_PROMPT.format(instruction=job.instruction[:30000]),
+                          PLANNER_MODELS, "maker", 4000)
+    total = 0
     p = _extract_json(text)
     if not p or p.get("target") not in ("self", "new") or not p.get("goal"):
         job.step("规划", "规划输出无法解析：%s" % (text or "")[:500], total, "error")
@@ -554,9 +577,8 @@ def review(job, p, summary, ev):
         goal=p["goal"], acceptance="\n".join("- " + a for a in p["acceptance"]),
         summary=(summary or "（无）")[:4000], tests=ev.get("tests") or "无测试（非程序项目）",
         diff=full)
-    text, total = gateway.ask(prompt, model=REVIEWER_MODEL, project_id=job.pid,
-                              role="reviewer", max_tokens=4000)
-    job.add_tokens(total)
+    text, model = ask_any(job, prompt, REVIEWER_MODELS, "reviewer", 8000)
+    total = 0
     v = _extract_json(text) or {}
     verdict = str(v.get("verdict", "")).lower()
     problems = [str(x) for x in (v.get("problems") or [])][:10]
@@ -565,7 +587,7 @@ def review(job, p, summary, ev):
     job.write("review-r%d.json" % job.state.get("round", 0),
               json.dumps({"verdict": verdict, "problems": problems, "raw": text}, ensure_ascii=False, indent=1))
     job.step("独立复核 第 %d 轮" % job.state.get("round", 0),
-             "%s；%s" % (verdict, "；".join(problems)[:1500]), total, "ok" if verdict == "pass" else "error")
+             "%s（%s）；%s" % (verdict, model, "；".join(problems)[:1500]), total, "ok" if verdict == "pass" else "error")
     return verdict == "pass", problems
 
 
@@ -593,6 +615,12 @@ def deliver(job, p, summary, ev):
     job.write("report.md", report)
     if p["target"] == "self":
         result = "候选改动已通过程序验收与独立复核，等待发布：%s" % patch
+        try:
+            from . import autonomy
+            if autonomy.queue_release(job.run_id, patch, p.get("title", "")):
+                result += "（已进入发布队列：无进行中任务时由发布门自动发布）"
+        except Exception:
+            pass
         _set_task(job, "done", result)
         job.step("交付", result)
         _finish(job, "done", "", "")
@@ -743,10 +771,19 @@ def run(run_id):
             job.save()
     except Stop as s:
         job.step("停止", s.msg, 0, "error")
-        _set_task(job, "blocked", s.msg)
+        _set_task(job, "ready" if s.status == "interrupted" else "blocked", s.msg)
         _finish(job, s.status, s.msg)
     except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
         msg = "%s: %s" % (type(e).__name__, e)
-        job.step("失败", msg, 0, "error")
+        job.step("失败", msg + "\n" + tb[-1500:], 0, "error")
         _set_task(job, "blocked", msg)
         _finish(job, "failed", msg)
+        try:
+            from . import autonomy
+            rid = autonomy.on_engine_failure(job.run_id, job.instruction, e, tb)
+            if rid:
+                job.step("自修复", "已发起自修复任务 run #%d" % rid)
+        except Exception:
+            pass

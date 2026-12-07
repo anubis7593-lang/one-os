@@ -72,8 +72,19 @@ async def life(app):
                 with db() as c: chat_router.check_deliveries(c)
             except Exception:
                 pass
+    def _autonomy_loop():
+        # 2026-12-07: self-maintenance (src/autonomy.py): resume runs a
+        # restart interrupted, release queued self-improvements through
+        # the release gate when nothing is running. ONE_AUTONOMY=0 turns it off.
+        if os.getenv('ONE_AUTONOMY','1')!='1': return
+        from . import autonomy
+        while True:
+            time.sleep(60)
+            try: autonomy.tick()
+            except Exception as e: print('autonomy tick failed:',e,flush=True)
     threading.Thread(target=_boot_reconcile, daemon=True).start()
     threading.Thread(target=_chat_delivery_loop, daemon=True).start()
+    threading.Thread(target=_autonomy_loop, daemon=True).start()
     yield
 app=FastAPI(title='ONE OS',lifespan=life)
 STATIC=Path(__file__).parent/'static'

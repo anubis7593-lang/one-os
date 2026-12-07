@@ -186,6 +186,9 @@ def release(patch_path, workdir=None, wait=True, launch=True):
     """Full release. Returns the result dict. Raises ReleaseError on a
     preflight/staging refusal (nothing changed on the live tree)."""
     root = _root()
+    if str(root) != "/root/one-os" and not os.getenv("ONE_OS_RESTART_CMD"):
+        # An instance must never restart the production service.
+        raise ReleaseError("实例 %s 未设置 ONE_OS_RESTART_CMD，拒绝发布（默认命令会重启生产服务）" % root)
     workdir = Path(workdir or (root / "releases" / _now()))
     workdir.mkdir(parents=True, exist_ok=True)
     busy = running_runs()

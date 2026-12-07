@@ -8,3 +8,6 @@ export ONE_BUDGET_FILE=/root/test-budget.json
 export ONE_DEPLOY_ROOT=/root/inst-v102/deploys
 export ONE_PORT=8102
 PY=/root/one-os/.venv/bin/python
+# The instance has no service of its own: never auto-release or restart from here.
+export ONE_AUTONOMY=0
+export ONE_AUTO_RELEASE=0

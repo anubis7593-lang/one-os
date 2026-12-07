@@ -78,7 +78,16 @@ def test_stage_refuses_locked_file(live, tmp_path):
         release.stage(_git_patch(live, edit), tmp_path / "rel")
 
 
-def test_refuses_while_a_run_is_in_progress(live, tmp_path):
+def test_instance_without_restart_cmd_refuses(live, tmp_path, monkeypatch):
+    monkeypatch.delenv("ONE_OS_RESTART_CMD", raising=False)
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+    with pytest.raises(release.ReleaseError, match="重启生产服务"):
+        release.release(_git_patch(live, edit), tmp_path / "rel", launch=False)
+
+
+def test_refuses_while_a_run_is_in_progress(live, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONE_OS_RESTART_CMD", "true")
     with db.db() as c:
         c.execute("INSERT INTO projects(name,goal) VALUES ('p','g')")
         c.execute("INSERT INTO dispatch_runs(project_id,instruction,template,status,budget_tokens) "
