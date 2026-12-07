@@ -36,11 +36,17 @@ TASK_TITLE = "自主执行"
 MAX_ROUNDS = int(os.getenv("ONE_ENGINE_MAX_ROUNDS", "4"))
 CODEX_TIMEOUT_S = int(os.getenv("ONE_ENGINE_CODEX_TIMEOUT", "1800"))
 TEST_TIMEOUT_S = int(os.getenv("ONE_ENGINE_TEST_TIMEOUT", "900"))
-PLANNER_MODEL = os.getenv("ONE_ENGINE_PLANNER", "anthropic/claude-opus-5-5")
+PLANNER_MODEL = os.getenv("ONE_ENGINE_PLANNER", "anthropic/claude-sonnet-5")
 REVIEWER_MODEL = os.getenv("ONE_ENGINE_REVIEWER", "anthropic/claude-sonnet-5")
 # Fallbacks: one model returning empty/erroring must not fail a job
 # (run 110: the reviewer returned empty text twice and the job died).
-PLANNER_MODELS = [PLANNER_MODEL, "openai/gpt-6.2-sol", "anthropic/claude-sonnet-5"]
+PLANNER_MODELS = [PLANNER_MODEL, "anthropic/claude-opus-5-5", "openai/gpt-6.2-sol"]
+# Coder tiers (2026-12-07). Token cost = per-request context x requests;
+# luna's fixed per-request overhead is ~8k vs sol's ~12k (measured), and it
+# is the cheaper model. Start at the tier the plan's size suggests; move up
+# one tier when a round fails on a problem that already failed once.
+CODER_TIERS = [("openai/gpt-5.6-luna", "medium"), ("openai/gpt-6.2-sol", "medium"), ("openai/gpt-6.2-sol", "high")]
+SIZE_TIER = {"small": 0, "medium": 1, "large": 2}
 REVIEWER_MODELS = [REVIEWER_MODEL, "anthropic/claude-opus-5-5", "openai/gpt-6.2-sol"]
 CODER_EFFORT = os.getenv("ONE_ENGINE_EFFORT", "medium")
 PYTHON = os.getenv("ONE_ENGINE_PYTHON", "/root/one-os/.venv/bin/python")
@@ -281,6 +287,7 @@ PLAN_PROMPT = """你是 ONE-OS（1号，一个自主 AI 公司系统）的总规
   注意：执行者本来就在一个隔离副本里工作，测试、复核、发布由系统程序负责。goal 和 acceptance 里不要写“在隔离工作区做”“不动生产”“提交 diff/回滚方案/测试日志”“部门/主管/审批/部署”之类的流程要求，只写要实现的功能和可检查的结果。
   "acceptance": ["3-8 条可以被程序或读代码客观检查的验收点"],
   "examples": [{{"input": "具体输入（原样，如用户给出的消息、参数、文件内容）", "expected": "期望的具体结果"}}],
+  "size": "small（改一两个文件、逻辑清楚）| medium（几个文件或需要先查清原因）| large（新功能/新项目/跨模块）",
   "notes": "可选：风险或注意事项，没有就写空字符串"}}"""
 
 
@@ -300,10 +307,37 @@ def plan(job):
         if isinstance(e, dict) and str(e.get("input", "")).strip():
             ex.append({"input": str(e["input"]).strip(), "expected": str(e.get("expected", "")).strip()})
     p["examples"] = ex
+    p["size"] = p.get("size") if p.get("size") in SIZE_TIER else "medium"
     job.state["plan"] = p
+    job.state.setdefault("tier", SIZE_TIER[p["size"]])
     job.save()
-    job.step("规划", "target=%s；%s；验收 %d 条" % (p["target"], p.get("title", ""), len(p["acceptance"])), total)
+    est = ""
+    try:
+        from . import lessons
+        med, n = lessons.estimate(p["target"], p["size"])
+        if med:
+            est = "；预估约 %d token（同类 %d 个已完成任务的中位数）" % (med, n)
+    except Exception:
+        pass
+    job.step("规划", "target=%s；%s；规模 %s → %s；验收 %d 条，例子 %d 个%s" % (
+        p["target"], p.get("title", ""), p["size"], CODER_TIERS[job.state["tier"]][0],
+        len(p["acceptance"]), len(p.get("examples") or []), est), total)
     return p
+
+
+# Short project map: Codex looks for AGENTS.md first. Without it, it spent
+# its first calls listing and grepping the whole tree (16-30k-char outputs
+# that every later request then re-sent).
+AGENTS_MD = """# ONE-OS 源码地图（只读这里需要的部分，不要整文件读大文件）
+- src/main.py：FastAPI 接口（/api/...）。聊天入口 chat_send；派单 /api/dispatch。
+- src/chat_router.py：聊天意图（classify_smart 模型判断，classify 关键词兜底）、状态回答、交付回帖。
+- src/engine.py：执行引擎（规划→Codex→程序验收→复核→交付）。src/autonomy.py：自修复、发布队列、自动续跑。
+- src/release.py：发布门。src/lessons.py：失败经验。src/codex_client.py：Codex 调用。src/gateway.py：单次模型调用与预算预查。
+- src/dispatch.py：旧的九步流水线（11k 行，大部分是历史逻辑）；create_dispatch / resume_dispatch / log_step 仍在用。只按函数名 rg 定位，不要通读。
+- src/deploy.py：部署中心。src/db.py：SQLite 表结构（init）。src/static/：前端（app.js 行很长，用 rg -o 截取，不要 sed 整行）。
+- 测试：src/tests/，运行 `/root/one-os/.venv/bin/python -m pytest -q src/tests/<文件>`；conftest 自动用临时数据库。src/tests/fixtures/ 是录制数据，不用读。
+- 不要改：fused/room4_enforce.py、fused/fused_gates.py、.env、预算上限常量、密钥读取、急停、发布门。
+"""
 
 
 # ---------------------------------------------------------------- workspace
@@ -360,7 +394,9 @@ def prepare_workspace(job, p):
                 shutil.copytree(root / sub, job.ws / sub, ignore=COPY_IGNORE)
     # rg/grep ignore file: keep large test fixtures (recorded prompts and
     # run snapshots, some 300 KB) out of Codex's searches.
-    (job.ws / ".ignore").write_text("src/tests/fixtures/\n*.bak-*\n", encoding="utf-8")
+    (job.ws / ".ignore").write_text("src/tests/fixtures/\n*.bak-*\nsrc/iteration_seed.py\n", encoding="utf-8")
+    if p["target"] == "self":
+        (job.ws / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
     (job.ws / ".gitignore").write_text(
         "__pycache__/\n*.pyc\n.pytest_cache/\n.deploys/\ndata/\n", encoding="utf-8")
     _git(job.ws, "init", "-q")
@@ -423,9 +459,11 @@ def _work_prompt(p):
 def codex_round(job, prompt):
     from . import codex_client
     job.check_stop()
+    tier = CODER_TIERS[min(job.state.get("tier", 1), len(CODER_TIERS) - 1)]
+    job.state["model"] = tier[0]
     out, total = codex_client.run_with_budget(
-        job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S,
-        resume_id=None, reasoning_effort=job.state.get("effort") or CODER_EFFORT,
+        job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S, model=tier[0],
+        resume_id=None, reasoning_effort=job.state.get("effort") or tier[1],
         cancel_check=job.cancel_requested, usage_before=job.state.get("session_usage"),
         config_overrides=CODEX_CONTEXT_LIMITS)
     job.add_tokens(total)
@@ -435,7 +473,7 @@ def codex_round(job, prompt):
         job.state["session_usage"] = out["session_usage"]
     u = out.get("usage") or {}
     job.state.setdefault("usage_log", []).append(
-        {"round": job.state.get("round", 0), "input": u.get("input_tokens"),
+        {"round": job.state.get("round", 0), "model": tier[0], "input": u.get("input_tokens"),
          "cached": u.get("cached_input_tokens"), "output": u.get("output_tokens")})
     calls = out.get("tool_calls") or []
     rnd = job.state.get("round", 0)
@@ -443,8 +481,8 @@ def codex_round(job, prompt):
         out.get("text", ""), len(calls),
         "\n".join("- %s: %s -> exit %s" % (c["name"], c["arguments"][:300], c.get("exit_code"))
                   for c in calls)))
-    job.step("Codex 第 %d 轮" % rnd, "耗时 %ss，工具调用 %d 次，改动 %d 个文件" % (
-        out.get("elapsed_s"), len(calls), len(out.get("changed_files") or [])), total)
+    job.step("Codex 第 %d 轮" % rnd, "%s；耗时 %ss，工具调用 %d 次，改动 %d 个文件" % (
+        tier[0], out.get("elapsed_s"), len(calls), len(out.get("changed_files") or [])), total)
     return out
 
 
@@ -634,6 +672,13 @@ def _set_task(job, status, result):
 
 
 def _finish(job, status, error="", deliver_url=""):
+    try:
+        from . import lessons
+        pl = job.state.get("plan") or {}
+        lessons.record_job(job.run_id, pl.get("target"), pl.get("size"), status, job.state.get("round", 0),
+                           job.spent, sorted({u.get("model") for u in job.state.get("usage_log", []) if u.get("model")}))
+    except Exception:
+        pass
     with db() as c:
         c.execute("UPDATE dispatch_runs SET status=?, error=?, deliver_url=?, finished=CURRENT_TIMESTAMP "
                   "WHERE id=? AND status='running'", (status, error[:2000], deliver_url, job.run_id))
@@ -793,11 +838,15 @@ def run(run_id):
                 if again:
                     # Same problem a second time: the method did not work.
                     # Change it instead of retrying the same way.
-                    job.state["effort"] = "high"
+                    if job.state.get("tier", 1) < len(CODER_TIERS) - 1:
+                        job.state["tier"] = job.state.get("tier", 1) + 1   # stronger model next round
+                    else:
+                        job.state["effort"] = "high"
                     feedback = list(feedback) + [
                         "注意：同一类问题（%s）已经第二次出现，说明上一轮的做法无效。"
                         "请先重新分析原因，换一种实现方法，不要重复上一轮的改法。" % "、".join(again)]
-                    job.step("换方法", "重复的问题：%s；推理强度提高到 high，要求换做法" % "、".join(again))
+                    job.step("换方法", "重复的问题：%s；下一轮用 %s，并要求换做法" % (
+                        "、".join(again), CODER_TIERS[min(job.state.get("tier", 1), len(CODER_TIERS) - 1)][0]))
             except Exception as e:
                 job.step("经验记录失败", str(e)[:300], 0, "error")
             job.state["verified_round"] = None

@@ -45,8 +45,34 @@ PROGRAM_KINDS = [
 ]
 
 
+JOBS_SCHEMA = """CREATE TABLE IF NOT EXISTS engine_jobs(
+  run_id INTEGER PRIMARY KEY, target TEXT, size TEXT, status TEXT,
+  rounds INTEGER, tokens INTEGER, models TEXT,
+  finished TEXT DEFAULT CURRENT_TIMESTAMP)"""
+
+
 def _ensure(c):
     c.execute(SCHEMA)
+    c.execute(JOBS_SCHEMA)
+
+
+def record_job(run_id, target, size, status, rounds, tokens, models):
+    with db() as c:
+        _ensure(c)
+        c.execute("INSERT OR REPLACE INTO engine_jobs(run_id,target,size,status,rounds,tokens,models) "
+                  "VALUES (?,?,?,?,?,?,?)", (run_id, target, size, status, rounds, tokens, ",".join(models)))
+
+
+def estimate(target, size):
+    """(median tokens, n) of finished jobs of the same target and size;
+    (None, 0) without history."""
+    with db() as c:
+        _ensure(c)
+        vals = sorted(r[0] for r in c.execute(
+            "SELECT tokens FROM engine_jobs WHERE status='done' AND target=? AND size=?", (target, size)))
+    if not vals:
+        return None, 0
+    return vals[len(vals) // 2], len(vals)
 
 
 def signature(stage, problem):

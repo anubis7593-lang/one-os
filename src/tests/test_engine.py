@@ -337,3 +337,34 @@ def test_examples_must_become_tests(env):
     p0 = env["calls"]["codex"][0]["prompt"]
     assert "add(2, 5)" in p0 and "必须写成一个测试用例" in p0
     assert "没有写成测试用例" in env["calls"]["codex"][1]["prompt"]
+
+
+def test_small_task_starts_on_cheap_model_and_escalates_on_repeat(env):
+    env["plan"]["size"] = "small"
+    models = []
+    from src import codex_client
+    seq = [impl, impl, add_test]
+    def rwb(project_id, prompt, workdir, **kw):
+        models.append(kw.get("model"))
+        env["calls"]["codex"].append({"prompt": prompt})
+        seq.pop(0)(Path(workdir))
+        return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 100
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    assert models[0] == "openai/gpt-5.6-luna" and models[1] == "openai/gpt-5.6-luna"
+    assert models[2] == "openai/gpt-6.2-sol"           # same problem twice -> stronger model
+    from src import lessons
+    with db.db() as c:
+        job = c.execute("SELECT * FROM engine_jobs WHERE run_id=?", (env["rid"],)).fetchone()
+    assert job["status"] == "done" and job["size"] == "small" and job["rounds"] == 3
+    assert lessons.estimate("self", "small")[1] == 1
+
+
+def test_self_workspace_has_agents_map_outside_the_diff(env):
+    fake_codex(env, [lambda ws: (impl(ws), add_test(ws))])
+    engine.run(env["rid"])
+    task_dir = next(env["droot"].glob("*/task-*"))
+    assert (task_dir / "ws" / "AGENTS.md").is_file()
+    assert "AGENTS.md" not in (task_dir / "candidate.patch").read_text()

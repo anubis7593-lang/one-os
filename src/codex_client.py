@@ -43,7 +43,8 @@ RELAY_BASE_URL = "https://apic1.ohmycdn.com/v1"
 # in the catalog (500k context) and on the relay. ALLOWED_MODELS keeps the
 # model choice to a fixed list (no arbitrary model from a prompt).
 DEFAULT_MODEL = "openai/gpt-6.2-sol"
-ALLOWED_MODELS = ("openai/gpt-6.2-sol", "openai/gpt-6.1-sol", "openai/gpt-5.5", "openai/gpt-5.3-codex")
+ALLOWED_MODELS = ("openai/gpt-6.2-sol", "openai/gpt-6.1-sol", "openai/gpt-5.5", "openai/gpt-5.3-codex",
+                  "openai/gpt-5.6-luna", "openai/gpt-6-luna")
 ALLOWED_EFFORTS = ("low", "medium", "high", "xhigh")
 CODEX_CONFIG = Path(os.getenv("ONE_CODEX_CONFIG", "/root/.codex/config.toml"))
 RELAY_ENV_FILE = Path(os.getenv("ONE_RELAY_ENV_FILE", "/root/vega-store/.env"))

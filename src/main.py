@@ -525,7 +525,7 @@ def chat_send(p:int,b:ChatSend):
             rid=running['run_id']
             c.execute("UPDATE dispatch_runs SET status='cancelled',error='用户在对话中叫停',finished=CURRENT_TIMESTAMP WHERE id=? AND status='running'",(rid,))
             dispatch.release_assignments(c,rid)
-            c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','已停止 run #%d：正在执行的调用会在约 1 秒内被终止，不再继续花费。需要全局停止所有工作，请用紧急停止。'%rid,'中央总机'))
+            c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','已停止 run #%d：正在执行的调用会在约 1 秒内被终止，不再继续花费。需要全局停止所有工作，请在系统设置里点紧急停止。'%rid,'中央总机'))
             event(c,p,'聊天叫停：run #%d 已取消'%rid)
             return {'ok':True,'kind':'stop','sender':'中央总机','tokens':0,'run_id':rid}
         r=chat_router.classify_smart(body,project_id=p)
