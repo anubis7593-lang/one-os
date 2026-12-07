@@ -449,11 +449,13 @@ def _work_prompt(p):
                  "如果是网站，入口是 index.html，引用的本地文件都要存在。\n"
                  "3. 只在当前目录内工作。\n"
                  "4. 完成后用几句话说明做了什么、怎么使用、测试结果。" % PYTHON)
+    env_facts = ("\n运行环境（事实）：Python 解释器 %s（已装 pytest、fastapi、httpx、playwright 库，但服务器没有安装浏览器，"
+                 "不要写依赖 Chromium/浏览器的测试；网页请用解析 HTML/CSS 的方式测试）；有 node；没有外网依赖安装权限时不要 pip install。\n" % PYTHON)
     ex = ""
     if p.get("examples"):
         ex = ("\n具体例子（每个例子都必须写成一个测试用例，输入字符串原样出现在测试代码里，并断言期望结果）：\n"
               + "\n".join("- 输入：%s → 期望：%s" % (e["input"], e["expected"]) for e in p["examples"]) + "\n")
-    return "%s\n\n目标：%s\n\n验收要点：\n%s\n%s\n工作要求：\n%s\n" % (where, p["goal"], acc, ex, rules)
+    return "%s\n\n目标：%s\n\n验收要点：\n%s\n%s\n工作要求：\n%s\n%s" % (where, p["goal"], acc, ex, rules, env_facts)
 
 
 def codex_round(job, prompt):
