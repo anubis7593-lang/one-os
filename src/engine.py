@@ -76,18 +76,20 @@ class EngineError(Exception):
 
 
 def ask_any(job, prompt, models, role, max_tokens):
-    """gateway.ask with model fallback. Returns (text, model). Raises
+    """gateway.ask with model fallback. Returns (text, model, tokens). Raises
     Stop('interrupted') when every model failed: the job is paused and
     the autonomy loop resumes it later, instead of failing it."""
     from . import gateway
     errors = []
+    spent = 0
     for m in dict.fromkeys(models):
         job.check_stop()
         try:
             text, total = gateway.ask(prompt, model=m, project_id=job.pid, role=role, max_tokens=max_tokens)
             job.add_tokens(total)
+            spent += int(total or 0)
             if text and text.strip():
-                return text, m
+                return text, m, spent
             errors.append("%s: 空回复" % m)
         except gateway.GatewayError as e:
             if "紧急停止" in str(e) or "预算" in str(e):
@@ -286,9 +288,8 @@ def plan(job):
     if job.state.get("plan"):
         return job.state["plan"]
     job.check_stop()
-    text, model = ask_any(job, PLAN_PROMPT.format(instruction=job.instruction[:30000]),
-                          PLANNER_MODELS, "maker", 4000)
-    total = 0
+    text, model, total = ask_any(job, PLAN_PROMPT.format(instruction=job.instruction[:30000]),
+                                 PLANNER_MODELS, "maker", 4000)
     p = _extract_json(text)
     if not p or p.get("target") not in ("self", "new") or not p.get("goal"):
         job.step("规划", "规划输出无法解析：%s" % (text or "")[:500], total, "error")
@@ -612,8 +613,7 @@ def review(job, p, summary, ev):
         examples="\n".join("- 输入：%s → 期望：%s" % (e["input"], e["expected"]) for e in p.get("examples") or []) or "（无）",
         summary=(summary or "（无）")[:4000], tests=ev.get("tests") or "无测试（非程序项目）",
         diff=full)
-    text, model = ask_any(job, prompt, REVIEWER_MODELS, "reviewer", 8000)
-    total = 0
+    text, model, total = ask_any(job, prompt, REVIEWER_MODELS, "reviewer", 8000)
     v = _extract_json(text) or {}
     verdict = str(v.get("verdict", "")).lower()
     problems = [str(x) for x in (v.get("problems") or [])][:10]
