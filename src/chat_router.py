@@ -8,11 +8,8 @@
          觉得不对随时叫停（紧急停止照常）。
   qa     —— 提问/闲聊：按内容选一个岗位（部门 + 主管）+ 该岗位的模型回答。
 分类依据（写死在这里，测试里逐条核对）：
-  先看派单标记（R10-A4）：含明确派单标记（加一个功能/加个功能/新增功能/
-  功能上线/新功能）且不带查询词（查/看/多少/还剩/用了/花了/显示/告诉/
-  统计/进度/剩/?），同时有动作词或句长 > 12 字 → work。派单标记优先于
-  status——含“状态”二字的工作指令不再被当作查状态（第五轮第一版指令
-  的教训：它含“uncertain 状态”，因“状态”既是名词又是查询词被判 status）。
+  先看派单意图：句首的功能新增或修复指令优先判 work，正文可带状态词和问号。
+  其余含功能标记的消息沿用 R10-A4：无查询词，且含动作词或长度 > 12 字 → work。
   查询词按词切分（R10-A5）：单字“查”在“检查”里不算查询词——“检查
   权限/检查代码/检查测试”是工作动作，不是查询；“查看/查询/查一下”里
   的“查”仍是查询词。否则含“检查”的长工作指令会被一个“查”字挡掉
@@ -34,9 +31,14 @@ STATUS_NOUNS = ("预算", "账本", "待办", "任务", "项目", "员工", "派
 # 二字不再算查询口吻；真正的查状态查询自带查/看/多少/剩/统计/进度，或是短句。
 STATUS_QUERIES = ("查", "看", "多少", "还剩", "用了", "花了", "显示", "告诉", "统计", "进度", "剩", "?", "？")
 WORK_VERBS = ("做", "建", "改", "修", "加", "写", "发", "爬", "整理", "生成", "部署", "开发", "设计", "制作", "优化", "处理", "上架", "发布", "拍", "剪")
-# 明确派单标记：与 dispatch.parse_instruction 的“功能上线”关键词同一组词；
-# 含标记的句子是派单意图，优先于 status（R10-A4）。
-DISPATCH_MARKERS = ("加一个功能", "加个功能", "新增功能", "功能上线", "新功能")
+# 功能标记与 dispatch.parse_instruction 的“功能上线”关键词对应。
+_FEATURE_COMMANDS = ("加一个功能", "加个功能", "新增功能")
+DISPATCH_MARKERS = _FEATURE_COMMANDS + ("功能上线", "新功能")
+_DIRECT_DISPATCH = re.compile(
+    r"(?P<request>(?:请\s*)?(?:(?:帮我|给我|给\s*(?:[1一]\s*号|ONE-OS)|直接)\s*)?)"
+    r"(?P<action>%s)" % "|".join(_FEATURE_COMMANDS + ("修复",)),
+    re.IGNORECASE,
+)
 # 状态名词与动作词的唯一交集：只有“部署”既在 STATUS_NOUNS 又在 WORK_VERBS。
 # 短句规则里把它当名词，不算明确动作词——“部署记录”是查状态，不是派活。
 _NOUN_VERBS = ("部署",)
@@ -118,7 +120,7 @@ def _has_query_word(text):
     注意“检查”是“检”在前、“查”在后，所以判的是“查”的前一字是否
     为“检”。“查看/查询/查一下/查账”里的“查”仍是查询词，不排除：
     “查看一下功能上线的状态”仍须判 status，“检查一下预算还剩多少”
-    靠另有的“还剩/多少”判 status。"""
+    靠另有的“还剩/多少”判 status。紧跟 v/V 和数字的问号是版本引用。"""
     for w in STATUS_QUERIES:
         if w in ("查", "?", "？"):
             continue
@@ -142,6 +144,20 @@ def _has_query_word(text):
     return False
 
 
+def _direct_dispatch_marker(text):
+    match = _DIRECT_DISPATCH.match(text)
+    if not match:
+        return ""
+    # 无请求前缀时，首分句的疑问措辞仍可表明用户在询问某项修复或功能。
+    if not match["request"]:
+        clause = re.split(r"[，,。！!；;：:\n]", text[match.end():], maxsplit=1)[0]
+        clause = clause.lstrip().rstrip("?？ \t")
+        if (clause.startswith("的") or clause in ("进度", "状态") or clause.endswith("吗")
+                or _has(clause, QUESTION_WORDS + ("有没有", "是否"))):
+            return ""
+    return match["action"]
+
+
 def classify(text):
     """一句话 -> {'kind','domain','position','reason','template'}。
     kind: 'status' | 'work' | 'qa'。domain: 部门 key 或 'switchboard'。
@@ -150,14 +166,15 @@ def classify(text):
     if not t:
         return {"kind": "qa", "domain": "switchboard", "position": "中央总机",
                 "reason": "空消息", "template": None}
-    # 0) R10-A4：明确派单标记优先于 status——含“状态”二字的工作指令不再被
-    # 当作查状态。但带查询词的句子不算派单（“查一下功能上线的状态”仍是查
-    # 状态）；且须有动作词或句长 > 12 字，防“功能上线了吗”这类短问句被派单。
-    # 查询词用 _has_query_word（R10-A5）：“检查”里的“查”不算查询词。
-    if (_has(t, DISPATCH_MARKERS) and not _has_query_word(t)
-            and (_has(t, WORK_VERBS) or len(t) > 12)):
+    # 0) 明确指令优先；其余功能标记保留 R10-A4 的查询词和动作检查。
+    marker = _direct_dispatch_marker(t)
+    if not marker:
+        feature_marker = _first_hit(t, DISPATCH_MARKERS)
+        if feature_marker and not _has_query_word(t) and (_has(t, WORK_VERBS) or len(t) > 12):
+            marker = feature_marker
+    if marker:
         return {"kind": "work", "domain": None, "position": None,
-                "reason": "含明确派单标记（%s）" % _first_hit(t, DISPATCH_MARKERS),
+                "reason": "含明确派单标记（%s）" % marker,
                 "template": None}
     # 1) status：状态名词 + 查询词，或短句只说名词且不含明确动作词。
     # “状态”已不在 STATUS_QUERIES 里（R10-A4），光提“状态”不触发查询分支；
@@ -206,9 +223,7 @@ INTENT_PROMPT = """你是 ONE-OS（一个 AI 公司系统）的总机。判断�
 def classify_smart(text, project_id=None):
     """Intent by a small model call; the keyword classifier is the
     fallback (AI disabled, call failed, unparseable reply) and still
-    supplies domain/position for qa routing. The keyword rules alone kept
-    misfiling work orders (version markers like '？v47', words like
-    '显示'/'统计'); every keyword patch just moved the error."""
+    supplies domain/position for qa routing."""
     kw = classify(text)
     t = (text or "").strip()
     if not t:

@@ -1,4 +1,23 @@
+import pytest
+
 from src import chat_router
+
+
+@pytest.mark.parametrize(("message", "kind"), [
+    ("给1号加一个功能：预算显示改进。背景：上次版本？v47 有问题", "work"),
+    ("给1号加一个功能：修复预算统计，参考版本 ？V102 和 ？v9", "work"),
+    ("请修复派单预算的显示问题，见？v101", "work"),
+    ("预算还剩多少？", "status"),
+    ("run 100 进度怎么样？", "status"),
+    ("修复预算显示？", "work"),
+    ("查看一下功能上线的状态", "status"),
+    ("修复预算的进度怎么样？", "status"),
+    ("新增功能进度？", "status"),
+    ("本期预算对应上一次审议版本?v48", "qa"),
+    ("本期预算对应上一次审议版本?v48？", "status"),
+])
+def test_classify_dispatch_and_status(message, kind):
+    assert chat_router.classify(message)["kind"] == kind
 
 
 def test_version_marker_only_is_qa():
