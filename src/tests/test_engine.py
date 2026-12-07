@@ -222,6 +222,7 @@ def test_lock_check_ignores_untracked_scratch_copies(env):
 
 def test_resume_after_budget_stop_goes_straight_to_review(env):
     # budget runs out right after the program checks pass -> resume must not pay for another Codex round
+    env["mp"].setattr(engine, "EXTEND_MAX_FACTOR", 1)   # no automatic extension in this scenario
     def impl_and_exhaust(ws):
         impl(ws); add_test(ws)
         with db.db() as c:
@@ -254,3 +255,37 @@ def test_self_job_must_change_src(env):
     r, _ = run_status(env["rid"])
     assert r["status"] == "done"
     assert "没有修改 src/ 下的任何文件" in env["calls"]["codex"][1]["prompt"]
+
+
+def test_budget_auto_extends_and_job_finishes(env):
+    # first cap 200k; Codex round costs 250k -> engine raises the cap instead of stopping
+    with db.db() as c:
+        c.execute("UPDATE dispatch_runs SET budget_tokens=200000 WHERE id=?", (env["rid"],))
+    seq = [impl, add_test]
+    def rwb(project_id, prompt, workdir, **kw):
+        env["calls"]["codex"].append({"prompt": prompt, "resume": kw.get("resume_id")})
+        seq.pop(0)(Path(workdir))
+        return {"text": "done", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 250000
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    ext = [s for s in steps if s["step"] == "预算自动追加"]
+    assert ext, steps
+    with db.db() as c:
+        b = c.execute("SELECT budget_tokens FROM dispatch_runs WHERE id=?", (env["rid"],)).fetchone()[0]
+    assert 200000 < b <= 800000
+
+
+def test_budget_extension_capped_and_respects_global_reserve(env, tmp_path):
+    with db.db() as c:
+        c.execute("UPDATE dispatch_runs SET budget_tokens=200000 WHERE id=?", (env["rid"],))
+    # global budget nearly gone: only 600k left, reserve 500k -> at most +100k
+    (Path(db.DB).parent / "one-budget.json").write_text(json.dumps({"budget": 10_000_000, "used": 9_400_000}))
+    def rwb(project_id, prompt, workdir, **kw):
+        return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 400000
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "stopped_budget"
+    assert "不能再追加" in r["error"]

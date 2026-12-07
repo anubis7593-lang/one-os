@@ -41,6 +41,14 @@ REVIEWER_MODEL = os.getenv("ONE_ENGINE_REVIEWER", "anthropic/claude-sonnet-5")
 CODER_EFFORT = os.getenv("ONE_ENGINE_EFFORT", "medium")
 PYTHON = os.getenv("ONE_ENGINE_PYTHON", "/root/one-os/.venv/bin/python")
 DIFF_REVIEW_CHARS = 60000
+# Flexible job budget (owner, 2026-12-07): a cap is an estimate, not a wall.
+# A job that runs out while it still has rounds left gets more (+50% of its
+# first cap, at least 300k) up to EXTEND_MAX_FACTOR x the first cap. The hard
+# stop is the GLOBAL budget: extensions never eat into the last
+# GLOBAL_RESERVE tokens.
+EXTEND_MAX_FACTOR = float(os.getenv("ONE_ENGINE_EXTEND_MAX_FACTOR", "4"))
+EXTEND_MIN_STEP = int(os.getenv("ONE_ENGINE_EXTEND_MIN_STEP", "300000"))
+GLOBAL_RESERVE = int(os.getenv("ONE_ENGINE_GLOBAL_RESERVE", "500000"))
 # Every Codex tool call re-sends the whole context, so context size times
 # call count is the cost. Measured (run 109): three search outputs of
 # 16-30k chars lifted every later request to ~40k tokens. Cap tool output
@@ -173,8 +181,45 @@ class Job:
             raise Stop("cancelled", "紧急停止已启用")
         if self.d._cancelled(self.run_id):
             raise Stop("cancelled", "用户取消")
-        if self.budget and self.spent >= self.budget:
-            raise Stop("stopped_budget", "派单预算已用完（%d/%d）" % (self.spent, self.budget))
+        if self.budget and self.spent >= self.budget and not self.extend_budget():
+            raise Stop("stopped_budget", "派单预算已用完（%d/%d），且不能再追加：%s" % (
+                self.spent, self.budget, self.state.get("extend_refused", "")))
+
+    def extend_budget(self):
+        """Raise this run's cap (and its project's cap) when it ran out
+        but may still finish. Returns True if the cap was raised."""
+        first = int(self.state.setdefault("first_budget", self.budget))
+        hard = int(first * EXTEND_MAX_FACTOR)
+        gb = self.d.read_budget()
+        global_left = (gb["total"] - gb["used"]) if gb.get("total") else None
+        if self.state.get("round", 0) >= MAX_ROUNDS:
+            self.state["extend_refused"] = "已到最大轮数"
+            return False
+        if self.budget >= hard:
+            self.state["extend_refused"] = "已追加到首次上限的 %.0f 倍（%d）" % (EXTEND_MAX_FACTOR, hard)
+            return False
+        if global_left is not None and global_left <= GLOBAL_RESERVE:
+            self.state["extend_refused"] = "全局预算只剩 %d（保留 %d）" % (global_left, GLOBAL_RESERVE)
+            return False
+        new = min(hard, max(self.budget, self.spent) + max(first // 2, EXTEND_MIN_STEP))
+        if global_left is not None:
+            new = min(new, self.spent + global_left - GLOBAL_RESERVE)
+        if new <= self.spent:
+            self.state["extend_refused"] = "全局余额不足以再追加"
+            return False
+        old = self.budget
+        self.budget = new
+        with db() as c:
+            c.execute("UPDATE dispatch_runs SET budget_tokens=? WHERE id=?", (new, self.run_id))
+            pb = self.d.project_budget(c, self.pid)
+            need = pb["used"] + (new - self.spent)
+            if pb["budget_total"] < need:
+                c.execute("UPDATE project_budgets SET budget_total=?,updated=CURRENT_TIMESTAMP WHERE project_id=?",
+                          (need, self.pid))
+        self.state.setdefault("extensions", []).append({"from": old, "to": new, "spent": self.spent})
+        self.save()
+        self.step("预算自动追加", "%d → %d（已用 %d；首次上限 %d，最多 %d）" % (old, new, self.spent, first, hard))
+        return True
 
     def cancel_requested(self):
         try:
