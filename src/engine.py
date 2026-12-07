@@ -477,8 +477,14 @@ def verify(job, p):
             problems.append("改了代码（%s）但没有新增或修改任何 src/tests/ 下的测试。请补测试。" % ", ".join(code[:5]))
         rc, failed, summary, out = run_tests(ws, _self_test_paths(ws))
         _git(ws, "clean", "-qfdx", "-e", ".deploys", "-e", "src/tests")
-        new_fail = [f for f in failed if f not in set(job.state.get("baseline_failed") or [])]
-        ev["tests"] = summary
+        base_failed = set(job.state.get("baseline_failed") or [])
+        new_fail = [f for f in failed if f not in base_failed]
+        old_fail = [f for f in failed if f in base_failed]
+        # State the facts so nobody downstream mistakes pre-existing
+        # failures for a regression (run 109: the reviewer did, and sent
+        # Codex on a 52-call round chasing failures this change never caused).
+        ev["tests"] = "全量测试：%s。其中改动前就已失败的 %d 个（与本次无关：%s）；本次改动新增失败 %d 个。" % (
+            summary, len(old_fail), ", ".join(old_fail[:5]) or "无", len(new_fail))
         ev["new_failures"] = new_fail
         job.write("tests-r%d.txt" % job.state.get("round", 0), out[-200000:])
         if new_fail:
@@ -531,6 +537,7 @@ REVIEW_PROMPT = """你是独立代码复核员。另一个 AI 按下面的目标
 - 改动是否真正实现了目标和每条验收要点（不是只改了表面、不是只对某个例子写特判）。
 - 是否有明显的 bug、会破坏原有功能的改动、或为了通过测试而降低原有逻辑标准的做法。
 - 测试是否真的检查了目标行为。
+- 程序验收结果里注明“改动前就已失败”的测试与本次改动无关，不得据此判不通过；只看“本次改动新增失败”。
 - 不要因为代码风格、缺少文档或你个人偏好判不通过。
 
 只输出一个 JSON 对象：
