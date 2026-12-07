@@ -199,6 +199,7 @@ PLAN_PROMPT = """你是 ONE-OS（1号，一个自主 AI 公司系统）的总规
 {{"target": "self" 或 "new",
   "title": "不超过 20 字的任务名",
   "goal": "用 2-5 句话写清楚要达成什么（保留用户给出的关键事实、约束、文件名；去掉与实现无关的历史叙述）",
+  注意：执行者本来就在一个隔离副本里工作，测试、复核、发布由系统程序负责。goal 和 acceptance 里不要写“在隔离工作区做”“不动生产”“提交 diff/回滚方案/测试日志”“部门/主管/审批/部署”之类的流程要求，只写要实现的功能和可检查的结果。
   "acceptance": ["3-8 条可以被程序或读代码客观检查的验收点"],
   "notes": "可选：风险或注意事项，没有就写空字符串"}}"""
 
@@ -276,7 +277,7 @@ def prepare_workspace(job, p):
             if (root / sub).is_dir():
                 shutil.copytree(root / sub, job.ws / sub, ignore=COPY_IGNORE)
     (job.ws / ".gitignore").write_text(
-        "__pycache__/\n*.pyc\n.pytest_cache/\n.deploys/\n", encoding="utf-8")
+        "__pycache__/\n*.pyc\n.pytest_cache/\n.deploys/\ndata/\n", encoding="utf-8")
     _git(job.ws, "init", "-q")
     _git(job.ws, "add", "-A")
     rc, out = _git(job.ws, "commit", "-q", "--allow-empty", "-m", "baseline")
@@ -312,11 +313,12 @@ def prepare_workspace(job, p):
 def _work_prompt(p):
     acc = "\n".join("- " + a for a in p["acceptance"]) or "- （无）"
     if p["target"] == "self":
-        where = ("你在 ONE-OS（1号）源码的一个副本里工作（当前目录，git 管理）。"
-                 "src/ 是 Python FastAPI 后端，src/static/ 是前端，src/tests/ 是 pytest 测试。")
+        where = ("你在 ONE-OS（1号）源码的一个隔离副本里工作（当前目录，git 管理）。"
+                 "src/ 是 Python FastAPI 后端，src/static/ 是前端，src/tests/ 是 pytest 测试。"
+                 "当前目录就是隔离环境：直接修改这里的文件，不要另建副本、不要把改动放到别的目录。")
         rules = ("1. 先读相关代码，找到根因，做通用的实现或修复，不要为某个具体例子写特判，不要为了通过测试降低原有逻辑的标准。\n"
                  "2. 为改动补充或更新 src/tests/ 下的 pytest 测试，测试要能在改动前失败、改动后通过。\n"
-                 "3. 用 `%s -m pytest -q src/tests/<相关测试文件>` 运行测试；失败就继续修，直到通过。\n"
+                 "3. 用 `%s -m pytest -q src/tests/<相关测试文件>` 只运行与改动相关的测试；失败就继续修，直到通过。全量测试由系统程序负责，你不要跑全量。\n"
                  "4. 不得修改预算、密钥、急停、权限、发布门相关的代码和文件（fused/room4_enforce.py、fused/fused_gates.py、.env 等）；只在当前目录内工作。\n"
                  "5. 完成后用几句话说明：根因/做法、改了哪些文件、测试结果。" % PYTHON)
     else:
@@ -334,11 +336,17 @@ def codex_round(job, prompt):
     job.check_stop()
     out, total = codex_client.run_with_budget(
         job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S,
-        resume_id=job.state.get("thread_id"), reasoning_effort=CODER_EFFORT,
-        cancel_check=job.cancel_requested)
+        resume_id=None, reasoning_effort=CODER_EFFORT,
+        cancel_check=job.cancel_requested, usage_before=job.state.get("session_usage"))
     job.add_tokens(total)
     if out.get("thread_id"):
         job.state["thread_id"] = out["thread_id"]
+    if out.get("session_usage"):
+        job.state["session_usage"] = out["session_usage"]
+    u = out.get("usage") or {}
+    job.state.setdefault("usage_log", []).append(
+        {"round": job.state.get("round", 0), "input": u.get("input_tokens"),
+         "cached": u.get("cached_input_tokens"), "output": u.get("output_tokens")})
     calls = out.get("tool_calls") or []
     rnd = job.state.get("round", 0)
     job.write("codex-r%d.txt" % rnd, "%s\n\n工具调用 %d 次：\n%s" % (
@@ -378,6 +386,9 @@ def verify(job, p):
     ev["changed"] = ["%s %s" % f for f in changed]
     if not changed:
         return False, ["没有任何文件改动。目标还没有实现，请直接修改文件。"], ev
+    if p["target"] == "self" and not any(path.startswith("src/") for _, path in changed):
+        problems.append("没有修改 src/ 下的任何文件（改动只有：%s）。请直接修改当前目录 src/ 里的源码，不要放到别的目录。"
+                        % ", ".join(f for _, f in changed[:5]))
     for _, path in changed:
         if any(path == lp or path.startswith(lp.rstrip("/") + "/") for lp in LOCKED_PATHS):
             problems.append("改动了受保护文件 %s（预算/密钥/急停/权限/发布门），必须撤销这处改动。" % path)
@@ -392,7 +403,17 @@ def verify(job, p):
         base_dir = job.dir / ".base"
         if not base_dir.exists():
             _git(ws, "worktree", "add", "-q", "--detach", str(base_dir), base)
-        locks = evolution.check_repair_locks(base_dir, ws)
+        # Only the files this job changed: Codex may leave scratch copies
+        # (ignored by git) that must not be mistaken for the candidate.
+        view = job.dir / ".lockview"
+        if view.exists():
+            shutil.rmtree(view)
+        for _, path in changed:
+            if path.endswith(".py") and (ws / path).is_file():
+                (view / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ws / path, view / path)
+        view.mkdir(exist_ok=True)
+        locks = evolution.check_repair_locks(base_dir, view)
         for v in (locks.get("violations") or [])[:10]:
             problems.append("触及安全锁 %s：%s:%s %s" % (v.get("rule"), v.get("file"), v.get("line"), v.get("detail")))
         code = [x for x in py if not x.startswith("src/tests/")]
@@ -529,6 +550,21 @@ def run(run_id):
         p = plan(job)
         prepare_workspace(job, p)
         feedback = job.state.get("pending_feedback")
+        if job.state.get("verified_round") and job.state.get("verified_round") == job.state.get("round"):
+            # Resumed after the program checks passed (e.g. stopped on budget
+            # before review): re-check (cheap, no model) and go to review
+            # instead of paying for another Codex round.
+            ok, problems, ev = verify(job, p)
+            job.step("程序验收（续跑复查）", "通过" if ok else "；".join(problems)[:1500], 0, "ok" if ok else "error")
+            if ok:
+                ok, problems = review(job, p, job.state.get("last_summary", ""), ev)
+                if ok:
+                    deliver(job, p, job.state.get("last_summary", ""), ev)
+                    return
+            feedback = problems
+            job.state["verified_round"] = None
+            job.state["pending_feedback"] = problems
+            job.save()
         while True:
             rnd = job.state.get("round", 0) + 1
             if rnd > MAX_ROUNDS:
@@ -536,22 +572,32 @@ def run(run_id):
                     MAX_ROUNDS, "；".join(job.state.get("last_problems") or [])[:1500]))
             job.state["round"] = rnd
             job.save()
+            prompt = _work_prompt(p)
             if feedback:
-                prompt = ("上一轮的结果没有通过验收，问题如下：\n\n%s\n\n请修复这些问题，重新运行相关测试，完成后简要说明。"
-                          % "\n\n".join("%d. %s" % (i + 1, x) for i, x in enumerate(feedback)))
-            else:
-                prompt = _work_prompt(p)
+                # A fresh Codex session per round: the work so far is in the
+                # git workspace, so only the change list and the problems are
+                # needed. Resuming carried every earlier turn (context grew
+                # 12k -> 100k per request; one round cost 1.6M tokens).
+                stat, _ = _diff(job.ws, job.state["baseline_commit"])
+                prompt += ("\n\n这是第 %d 轮。工作区里已经有上一轮的改动（相对基线）：\n```\n%s\n```\n"
+                           "上一轮没有通过验收，问题如下，请在现有改动基础上修复：\n\n%s\n"
+                           % (rnd, stat.strip()[-3000:] or "（无改动）",
+                              "\n\n".join("%d. %s" % (i + 1, x) for i, x in enumerate(feedback))))
             out = codex_round(job, prompt)
             summary = out.get("text", "")
+            job.state["last_summary"] = summary
             ok, problems, ev = verify(job, p)
             job.step("程序验收 第 %d 轮" % rnd, "通过" if ok else "；".join(problems)[:1500],
                      0, "ok" if ok else "error")
             if ok:
+                job.state["verified_round"] = rnd
+                job.save()
                 ok, problems = review(job, p, summary, ev)
             if ok:
                 deliver(job, p, summary, ev)
                 return
             feedback = problems
+            job.state["verified_round"] = None
             job.state["pending_feedback"] = problems
             job.state["last_problems"] = problems
             job.save()

@@ -269,8 +269,11 @@ def _snapshot(workdir):
     before/after diff reported to the caller."""
     root = Path(workdir)
     out = []
+    skip = {".git", "__pycache__", "node_modules", ".pytest_cache"}
     try:
         for p in sorted(root.rglob("*")):
+            if skip.intersection(p.relative_to(root).parts):
+                continue
             if p.is_file():
                 out.append(str(p.relative_to(root)))
             if len(out) >= 500:
@@ -306,7 +309,7 @@ def _check_prompt_transport(prompt):
 
 
 def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
-        resume_id=None, reasoning_effort=None, cancel_check=None):
+        resume_id=None, reasoning_effort=None, cancel_check=None, usage_before=None):
     """Run one `codex exec` turn in a confined workdir.
 
     Returns {'exit_code', 'text', 'usage', 'changed_files', 'elapsed_s',
@@ -373,10 +376,20 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
         raise CodexTransportError("Codex 执行失败（进程未启动，execve 拒绝：%s；未产生任何费用）" % e) from e
     elapsed = time.time() - started
     raw = r.stdout or ""
+    # Parse the WHOLE stream: usage arrives in the last event
+    # (turn.completed). Truncating first dropped it on long agent runs, so
+    # real spend was recorded as unknown (2026-12-07, 40-tool-call run).
     truncated = len(raw) > MAX_OUTPUT_CHARS
-    if truncated:
-        raw = raw[:MAX_OUTPUT_CHARS]
     texts, usage, errors, _fr, _tool_calls = _parse_jsonl(raw)
+    session_usage = dict(usage) if isinstance(usage, dict) else None
+    if usage and resume_id and isinstance(usage_before, dict):
+        # A resumed session reports usage accumulated over the WHOLE
+        # session (2026-12-07: round 2 of a 2-round job reported 2.7M =
+        # rounds 1+2). Charge only this turn: current minus previous.
+        usage = {k: (v - usage_before.get(k, 0)) if isinstance(v, int) and isinstance(usage_before.get(k, 0), int) else v
+                 for k, v in usage.items()}
+        if any(isinstance(v, int) and v < 0 for v in usage.values()):
+            usage = session_usage  # counter reset: never under-charge
     after = _snapshot(workdir)
     changed = sorted(set(after) - set(before)) + sorted(
         p for p in set(before) & set(after)
@@ -394,6 +407,7 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
             # feedback. An empty list is the plan-only signal.
             "tool_calls": _tool_calls,
             "thread_id": _thread_id(raw) or (str(resume_id) if resume_id else None),
+            "session_usage": session_usage,
             # V47: the real turn end reason when the CLI reports one,
             # else "stop" (normal completion). run_with_budget logs it;
             # codex_execute saves it in the transcript. Never hard-code

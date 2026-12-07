@@ -1,0 +1,140 @@
+"""Release gate (src/release.py): real git/pytest/tar/bash, fake service."""
+import http.server
+import json
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from src import db, release, engine
+
+
+def _git_patch(root, edit):
+    """Make a patch against root by editing a git copy."""
+    work = root.parent / "patchwork"
+    subprocess.run(["cp", "-a", str(root), str(work)], check=True)
+    g = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                  cwd=work, check=True, capture_output=True)
+    g("init", "-q"); g("add", "-A"); g("commit", "-qm", "b")
+    edit(work)
+    g("add", "-A")
+    patch = subprocess.run(["git", "diff", "--cached"], cwd=work, capture_output=True, text=True).stdout
+    p = root.parent / "c.patch"
+    p.write_text(patch)
+    return p
+
+
+@pytest.fixture
+def live(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB", tmp_path / "one.db")
+    db.init()
+    root = tmp_path / "live"
+    (root / "src" / "tests").mkdir(parents=True)
+    (root / "data").mkdir()
+    (root / "src" / "__init__.py").write_text("")
+    (root / "src" / "tests" / "__init__.py").write_text("")
+    (root / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (root / "src" / "tests" / "test_calc.py").write_text(
+        "from src.calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+    (root / "fused").mkdir()
+    (root / "fused" / "room4_enforce.py").write_text("X = 1\n")
+    monkeypatch.setenv("ONE_OS_ROOT", str(root))
+    monkeypatch.setattr(engine, "PYTHON", sys.executable)
+    return root
+
+
+def test_patched_files_parses_add_modify_delete(live):
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+        (w / "src" / "new.py").write_text("X = 1\n")
+        (w / "src" / "tests" / "test_calc.py").unlink()
+    p = _git_patch(live, edit)
+    assert sorted(release._patched_files(p.read_text())) == [
+        ("A", "src/new.py"), ("D", "src/tests/test_calc.py"), ("M", "src/calc.py")]
+
+
+def test_stage_accepts_good_patch(live, tmp_path):
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n\ndef sub(a, b):\n    return a - b\n")
+    st = release.stage(_git_patch(live, edit), tmp_path / "rel")
+    assert st["ok"], st
+    assert st["files"] == [("M", "src/calc.py")]
+
+
+def test_stage_refuses_patch_that_breaks_tests(live, tmp_path):
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    st = release.stage(_git_patch(live, edit), tmp_path / "rel")
+    assert not st["ok"]
+    assert any("test_calc.py::test_add" in p for p in st["problems"])
+
+
+def test_stage_refuses_locked_file(live, tmp_path):
+    def edit(w):
+        (w / "fused" / "room4_enforce.py").write_text("X = 2\n")
+    with pytest.raises(release.ReleaseError, match="受保护"):
+        release.stage(_git_patch(live, edit), tmp_path / "rel")
+
+
+def test_refuses_while_a_run_is_in_progress(live, tmp_path):
+    with db.db() as c:
+        c.execute("INSERT INTO projects(name,goal) VALUES ('p','g')")
+        c.execute("INSERT INTO dispatch_runs(project_id,instruction,template,status,budget_tokens) "
+                  "VALUES (1,'x','自主执行','running',1000)")
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+    with pytest.raises(release.ReleaseError, match="进行中的派单"):
+        release.release(_git_patch(live, edit), tmp_path / "rel", launch=False)
+
+
+class _Health:
+    def __init__(self, code):
+        code_ = code
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(code_); self.end_headers()
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.url = "http://127.0.0.1:%d/" % self.srv.server_port
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+
+def _run_helper(live, tmp_path, monkeypatch, health_code, edit):
+    h = _Health(health_code)
+    monkeypatch.setenv("ONE_OS_RESTART_CMD", "true")
+    monkeypatch.setenv("ONE_OS_HEALTH_URL", h.url)
+    rec = release.release(_git_patch(live, edit), tmp_path / "rel", launch=False)
+    assert rec["status"] == "staged"
+    # run the helper directly instead of via systemd-run
+    if health_code != 200:
+        # shorten the 30 s health wait for the test
+        s = (tmp_path / "rel" / "release.sh").read_text().replace("seq 1 30", "seq 1 2")
+        (tmp_path / "rel" / "release.sh").write_text(s)
+    subprocess.run(["/bin/bash", str(tmp_path / "rel" / "release.sh")], timeout=60)
+    h.srv.shutdown()
+    return json.loads((tmp_path / "rel" / "result.json").read_text())
+
+
+def test_helper_applies_when_healthy(live, tmp_path, monkeypatch):
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+        (w / "src" / "extra.py").write_text("Y = 2\n")
+    res = _run_helper(live, tmp_path, monkeypatch, 200, edit)
+    assert res["status"] == "released"
+    assert "b + a" in (live / "src" / "calc.py").read_text()
+    assert (live / "src" / "extra.py").exists()
+    assert list((live / "backups").glob("*.tar.gz"))
+
+
+def test_helper_rolls_back_when_unhealthy(live, tmp_path, monkeypatch):
+    before = (live / "src" / "calc.py").read_text()
+    def edit(w):
+        (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+        (w / "src" / "extra.py").write_text("Y = 2\n")
+    res = _run_helper(live, tmp_path, monkeypatch, 500, edit)
+    assert res["status"] in ("rolled_back", "rollback_unhealthy")
+    assert (live / "src" / "calc.py").read_text() == before
+    assert not (live / "src" / "extra.py").exists()

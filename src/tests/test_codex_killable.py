@@ -61,3 +61,39 @@ def test_model_and_ids_are_whitelisted(monkeypatch, tmp_path):
         cc.run("x", str(tmp_path), resume_id="abc; rm -rf /")
     with pytest.raises(cc.CodexError):
         cc.run("x", str(tmp_path), reasoning_effort="ultra")
+
+
+def test_usage_survives_long_output(monkeypatch, tmp_path):
+    big = '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"%s"}}\n' % ("x" * 1000)
+    stream = big * 300 + '{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}\n'
+    assert len(stream) > cc.MAX_OUTPUT_CHARS
+    class _R: returncode = 0; stdout = stream; stderr = ""
+    monkeypatch.setattr(cc, "config", lambda: ("https://x.invalid", "k", cc.DEFAULT_MODEL))
+    monkeypatch.setattr(cc, "binary_path", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(cc, "check_workdir", lambda w: str(w))
+    monkeypatch.setattr(cc, "_run_killable", lambda *a, **k: _R())
+    out = cc.run("x", str(tmp_path))
+    assert out["usage"] == {"input_tokens": 7, "output_tokens": 3}
+    assert out["truncated"] is True
+
+
+def test_snapshot_ignores_git_and_caches(tmp_path):
+    (tmp_path / ".git" / "objects").mkdir(parents=True)
+    (tmp_path / ".git" / "objects" / "a").write_text("x")
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "m.pyc").write_text("x")
+    (tmp_path / "real.py").write_text("x")
+    assert cc._snapshot(tmp_path) == ["real.py"]
+
+
+def test_resumed_session_charges_only_this_turn(monkeypatch, tmp_path):
+    stream = '{"type":"turn.completed","usage":{"input_tokens":2700,"cached_input_tokens":2600,"output_tokens":130}}\n'
+    class _R: returncode = 0; stdout = stream; stderr = ""
+    monkeypatch.setattr(cc, "config", lambda: ("https://x.invalid", "k", cc.DEFAULT_MODEL))
+    monkeypatch.setattr(cc, "binary_path", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(cc, "check_workdir", lambda w: str(w))
+    monkeypatch.setattr(cc, "_run_killable", lambda *a, **k: _R())
+    out = cc.run("x", str(tmp_path), resume_id="01a251f5-e438-7342-b46d-b55e9ea7fbf4",
+                 usage_before={"input_tokens": 2000, "cached_input_tokens": 1950, "output_tokens": 100})
+    assert out["usage"] == {"input_tokens": 700, "cached_input_tokens": 650, "output_tokens": 30}
+    assert out["session_usage"]["input_tokens"] == 2700

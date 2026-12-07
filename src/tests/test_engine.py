@@ -106,8 +106,9 @@ def test_code_without_tests_is_sent_back_then_passes(env):
     codex = env["calls"]["codex"]
     assert len(codex) == 2
     assert "没有新增或修改任何 src/tests/" in codex[1]["prompt"]
-    # the second round continues the same Codex session
-    assert codex[1]["resume"] == "11111111-2222-3333-4444-555555555555"
+    # each round is a fresh Codex session that is told what is already in the workspace
+    assert codex[1]["resume"] is None
+    assert "src/calc.py" in codex[1]["prompt"] and "第 2 轮" in codex[1]["prompt"]
 
 
 def test_failing_test_is_detected_by_program_not_trusted(env):
@@ -205,3 +206,51 @@ def test_extract_json_variants():
     assert engine._extract_json('x {"a": {"b": 1}} y') == {"a": {"b": 1}}
     assert engine._extract_json('```json\n{"verdict":"pass"}\n```') == {"verdict": "pass"}
     assert engine._extract_json("no json") is None
+
+
+def test_lock_check_ignores_untracked_scratch_copies(env):
+    def scratch_and_impl(ws):
+        impl(ws); add_test(ws)
+        # scratch copy of a locked file under a git-ignored dir must not trip the lock check
+        (ws / ".deploys" / "scratch" / "fused").mkdir(parents=True)
+        (ws / ".deploys" / "scratch" / "fused" / "room4_enforce.py").write_text("BUDGET = 999\n")
+    fake_codex(env, [scratch_and_impl])
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+
+
+def test_resume_after_budget_stop_goes_straight_to_review(env):
+    # budget runs out right after the program checks pass -> resume must not pay for another Codex round
+    def impl_and_exhaust(ws):
+        impl(ws); add_test(ws)
+        with db.db() as c:
+            c.execute("UPDATE dispatch_runs SET used_tokens=used_tokens+500000 WHERE id=?", (env["rid"],))
+    fake_codex(env, [impl_and_exhaust])
+    orig_add = engine.Job.add_tokens
+    def add_tokens(self, n):
+        orig_add(self, n)
+        if n == 1000:
+            self.spent += 500000
+    env["mp"].setattr(engine.Job, "add_tokens", add_tokens)
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "stopped_budget"
+    env["mp"].setattr(engine.Job, "add_tokens", orig_add)
+    with db.db() as c:
+        dispatch.resume_dispatch(c, env["rid"], budget_tokens=2_000_000)
+    fake_codex(env, [])          # any Codex call would fail the test (empty action list)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    assert len(env["calls"]["codex"]) == 1
+
+
+def test_self_job_must_change_src(env):
+    def scratch_only(ws):
+        (ws / "notes.md").write_text("plan")
+    fake_codex(env, [scratch_only, lambda ws: (impl(ws), add_test(ws))])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "done"
+    assert "没有修改 src/ 下的任何文件" in env["calls"]["codex"][1]["prompt"]
