@@ -469,18 +469,22 @@ def upload_media(p:int,a:MediaUpload):
             except OSError: pass
         i=c.execute("INSERT INTO assets(project_id,name,content,size,kind) VALUES (?,?,?,?,'video')",(p,a.name,raw,len(raw))).lastrowid
         event(c,p,'保存项目视频：'+a.name); return {'id':i}
+# 2026-12-07: chat work goes to the execution engine (src/engine.py). Budget
+# per chat job: measured engine jobs used 0.5M-4M ledger tokens (mostly
+# cache hits); a job that runs out stops honestly and can be resumed.
+ENGINE_CHAT_BUDGET=int(os.getenv('ONE_ENGINE_CHAT_BUDGET','2000000'))
 def _start_chat_dispatch(c,p,body,template):
     """工作指令：不用他确认。先建派单（门禁/预算在 create_dispatch 里，
     建之前一次模型调用都没发生），再在对话里报预算 + 交代去向。
     create_dispatch 失败 = 门禁/预算拦下，诚实说明，不悄悄跑。"""
     try:
-        rid,_pid,tmpl=dispatch.create_dispatch(c,body,template,150000,False)
+        rid,_pid,tmpl=dispatch.create_dispatch(c,body,template,ENGINE_CHAT_BUDGET,False)
     except ValueError as e:
         c.execute('INSERT INTO chat_jobs(project_id,user_body,template,status) VALUES (?,?,?,?)',(p,body,template,'failed'))
         c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','派单没能开始：%s'%e,'中央总机'))
         event(c,p,'聊天派单被拒：'+str(e))
         return {'ok':True,'kind':'work','dispatched':False,'reason':str(e)}
-    notice=chat_router.dispatch_notice(body,tmpl,10,15,150000,rid)
+    notice=chat_router.dispatch_notice(body,tmpl,50,300,ENGINE_CHAT_BUDGET,rid)
     mid=c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant',notice,'中央总机')).lastrowid
     c.execute('INSERT INTO chat_jobs(project_id,user_body,template,plan_text,est_lo,est_hi,message_id,run_id,status) VALUES (?,?,?,?,?,?,?,?,?)',(p,body,tmpl,notice,10,15,mid,rid,'dispatched'))
     # 路线 10（付费测试发现）：先提交再起线程。create_dispatch 的文档要求“线程在事务提交后启动”；
@@ -504,10 +508,15 @@ def chat_send(p:int,b:ChatSend):
         c.execute('INSERT INTO messages(project_id,role,body) VALUES (?,?,?)',(p,'user',body))
         running=c.execute("SELECT j.run_id FROM chat_jobs j JOIN dispatch_runs r ON r.id=j.run_id WHERE j.project_id=? AND j.status='dispatched' AND r.status='running' ORDER BY j.id DESC LIMIT 1",(p,)).fetchone()
         if running and chat_router.is_stop(body):
-            automation.set_emergency_stop(c,True)
-            c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','已紧急停止：不会再发起新的调用；在途的调用跑完即停（run #%d）。恢复请在系统设置里关掉紧急停止。'%running['run_id'],'中央总机'))
-            event(c,p,'聊天叫停：紧急停止已启用（run #%d）'%running['run_id'])
-            return {'ok':True,'kind':'stop','sender':'中央总机','tokens':0}
+            # 2026-12-07: "停" cancels THIS chat's running job (the engine
+            # kills the in-flight Codex process within ~1 s). It no longer
+            # flips the global emergency stop, which froze every project.
+            rid=running['run_id']
+            c.execute("UPDATE dispatch_runs SET status='cancelled',error='用户在对话中叫停',finished=CURRENT_TIMESTAMP WHERE id=? AND status='running'",(rid,))
+            dispatch.release_assignments(c,rid)
+            c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','已停止 run #%d：正在执行的调用会在约 1 秒内被终止，不再继续花费。需要全局停止所有工作，请用紧急停止。'%rid,'中央总机'))
+            event(c,p,'聊天叫停：run #%d 已取消'%rid)
+            return {'ok':True,'kind':'stop','sender':'中央总机','tokens':0,'run_id':rid}
         r=chat_router.classify(body)
         if r['kind']=='status':
             ans=chat_router.status_answer(c,p,body)
@@ -515,8 +524,7 @@ def chat_send(p:int,b:ChatSend):
             event(c,p,'总机查状态回答（未调模型）')
             return {'ok':True,'kind':'status','sender':'中央总机 · 账本','tokens':0}
         if r['kind']=='work':
-            template,_name=dispatch.parse_instruction(body)
-            return _start_chat_dispatch(c,p,body,template)
+            return _start_chat_dispatch(c,p,body,'自主执行')
         if not gateway.enabled():
             c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','AI 未启用：你的话已保存，暂时不能回答。等 AI 接入后再问。','中央总机'))
             return {'ok':True,'kind':'qa','sender':'中央总机','tokens':0,'ai_enabled':False}

@@ -309,7 +309,8 @@ def _check_prompt_transport(prompt):
 
 
 def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
-        resume_id=None, reasoning_effort=None, cancel_check=None, usage_before=None):
+        resume_id=None, reasoning_effort=None, cancel_check=None, usage_before=None,
+        config_overrides=None):
     """Run one `codex exec` turn in a confined workdir.
 
     Returns {'exit_code', 'text', 'usage', 'changed_files', 'elapsed_s',
@@ -355,6 +356,12 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
     env["OHMYGPT_API_KEY"] = key
     env.pop("OPENAI_API_KEY", None)
     extra = []
+    for k, v in (config_overrides or {}).items():
+        # whitelisted numeric knobs only (validated against codex 0.172 with
+        # --strict-config): cap tool output kept in context, compact early.
+        if k not in ("tool_output_token_limit", "model_auto_compact_token_limit") or not isinstance(v, int):
+            raise CodexError("不允许的 Codex 配置项：%s" % k)
+        extra += ["-c", "%s=%d" % (k, v)]
     if reasoning_effort:
         extra += ["-c", 'model_reasoning_effort="%s"' % reasoning_effort]
     if resume_id:

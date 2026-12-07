@@ -327,6 +327,10 @@ def dispatch_notice(user_body, template, est_lo, est_hi, cap, run_id):
     echo = (user_body or "").strip()
     if len(echo) > 120:
         echo = echo[:120] + "…"
+    if template == "自主执行":
+        return ("收到：%s。\n已交给执行引擎（run #%d）：先规划，再由 Codex 动手，程序跑测试验收，"
+                "另一个模型独立复核，通过后交付。预算上限 %d Token（估计 %d–%d 万），到数即停，可续跑。"
+                "\n觉得不对随时回一句「停」。" % (echo, run_id, cap, est_lo, est_hi))
     return ("收到：%s。\n预算：估计 %d–%d 万 Token，硬上限 %d Token，到数即停"
             "（按以往整轮实测估算：建站跑单 10.7 万、13.2 万；实际以派单结算为准）。"
             "\n已交给%s，模板「%s」，派单 run #%d。觉得不对随时回一句「停」，"

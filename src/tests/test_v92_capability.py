@@ -184,10 +184,20 @@ def test_item2_requests_return_capped_block(tmp_path):
     assert len(audit["requests"]) == 2
 
 
-def test_item2_git_no_repo():
-    repo = Path(dispatch.__file__).resolve().parent.parent
-    out = dispatch._maf_read_git(repo, "5")
+def test_item2_git_no_repo(tmp_path):
+    # A directory with no repository (the old version used the source tree
+    # itself, which breaks once the tree is under git).
+    out = dispatch._maf_read_git(tmp_path, "5")
     assert "无 Git 仓库" in out
+
+
+def test_item2_git_with_repo(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "first"], cwd=tmp_path, check=True)
+    out = dispatch._maf_read_git(tmp_path, "5")
+    assert "first" in out
 
 
 def test_item2_desensitize_strips_secrets():

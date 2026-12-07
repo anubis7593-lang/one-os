@@ -97,3 +97,18 @@ def test_resumed_session_charges_only_this_turn(monkeypatch, tmp_path):
                  usage_before={"input_tokens": 2000, "cached_input_tokens": 1950, "output_tokens": 100})
     assert out["usage"] == {"input_tokens": 700, "cached_input_tokens": 650, "output_tokens": 30}
     assert out["session_usage"]["input_tokens"] == 2700
+
+
+def test_config_overrides_whitelisted(monkeypatch, tmp_path):
+    seen = {}
+    class _R: returncode = 0; stdout = ""; stderr = ""
+    monkeypatch.setattr(cc, "config", lambda: ("https://x.invalid", "k", cc.DEFAULT_MODEL))
+    monkeypatch.setattr(cc, "binary_path", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(cc, "check_workdir", lambda w: str(w))
+    monkeypatch.setattr(cc, "_run_killable", lambda cmd, *a, **k: (seen.update(cmd=cmd), _R())[1])
+    cc.run("x", str(tmp_path), config_overrides={"tool_output_token_limit": 3000})
+    assert "tool_output_token_limit=3000" in seen["cmd"]
+    with pytest.raises(cc.CodexError):
+        cc.run("x", str(tmp_path), config_overrides={"sandbox_mode": 1})
+    with pytest.raises(cc.CodexError):
+        cc.run("x", str(tmp_path), config_overrides={"tool_output_token_limit": "1; rm"})

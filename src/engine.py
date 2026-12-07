@@ -41,6 +41,12 @@ REVIEWER_MODEL = os.getenv("ONE_ENGINE_REVIEWER", "anthropic/claude-sonnet-5")
 CODER_EFFORT = os.getenv("ONE_ENGINE_EFFORT", "medium")
 PYTHON = os.getenv("ONE_ENGINE_PYTHON", "/root/one-os/.venv/bin/python")
 DIFF_REVIEW_CHARS = 60000
+# Every Codex tool call re-sends the whole context, so context size times
+# call count is the cost. Measured (run 109): three search outputs of
+# 16-30k chars lifted every later request to ~40k tokens. Cap tool output
+# kept in context and compact long sessions.
+CODEX_CONTEXT_LIMITS = {"tool_output_token_limit": int(os.getenv("ONE_ENGINE_TOOL_OUTPUT_LIMIT", "3000")),
+                        "model_auto_compact_token_limit": int(os.getenv("ONE_ENGINE_COMPACT_LIMIT", "80000"))}
 
 # Files a "self" job must never touch, whatever the goal says. These are the
 # owner's locks (budget, keys, e-stop, release gate); evolution's
@@ -276,6 +282,9 @@ def prepare_workspace(job, p):
         for sub in ("src", "fused"):
             if (root / sub).is_dir():
                 shutil.copytree(root / sub, job.ws / sub, ignore=COPY_IGNORE)
+    # rg/grep ignore file: keep large test fixtures (recorded prompts and
+    # run snapshots, some 300 KB) out of Codex's searches.
+    (job.ws / ".ignore").write_text("src/tests/fixtures/\n*.bak-*\n", encoding="utf-8")
     (job.ws / ".gitignore").write_text(
         "__pycache__/\n*.pyc\n.pytest_cache/\n.deploys/\ndata/\n", encoding="utf-8")
     _git(job.ws, "init", "-q")
@@ -337,7 +346,8 @@ def codex_round(job, prompt):
     out, total = codex_client.run_with_budget(
         job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S,
         resume_id=None, reasoning_effort=CODER_EFFORT,
-        cancel_check=job.cancel_requested, usage_before=job.state.get("session_usage"))
+        cancel_check=job.cancel_requested, usage_before=job.state.get("session_usage"),
+        config_overrides=CODEX_CONTEXT_LIMITS)
     job.add_tokens(total)
     if out.get("thread_id"):
         job.state["thread_id"] = out["thread_id"]
