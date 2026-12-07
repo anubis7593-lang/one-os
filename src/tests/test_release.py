@@ -147,3 +147,20 @@ def test_helper_rolls_back_when_unhealthy(live, tmp_path, monkeypatch):
     assert res["status"] in ("rolled_back", "rollback_unhealthy")
     assert (live / "src" / "calc.py").read_text() == before
     assert not (live / "src" / "extra.py").exists()
+
+
+def test_operator_override_allows_protected_file_and_is_recorded(live, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONE_OS_RESTART_CMD", "true")
+    def edit(w):
+        (w / "fused" / "room4_enforce.py").write_text("X = 1\n# path derivation change\n")
+    p = _git_patch(live, edit)
+    with pytest.raises(release.ReleaseError, match="受保护"):
+        release.release(p, tmp_path / "r1", launch=False)
+    rec = release.release(p, tmp_path / "r2", launch=False, operator_reason="bootstrap v102")
+    assert rec["status"] == "staged" and rec["operator_override"] == "bootstrap v102"
+
+
+def test_autonomy_queue_never_uses_override(live, monkeypatch):
+    import inspect
+    from src import autonomy
+    assert "operator_reason" not in inspect.getsource(autonomy)
