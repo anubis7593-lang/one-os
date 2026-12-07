@@ -33,6 +33,10 @@ def _resolve(p):
 if not os.environ.get("ONE_DB"):
     _tmp = Path(tempfile.mkdtemp(prefix="oneos-test-db-"))
     os.environ["ONE_DB"] = str(_tmp / "one.db")
+    # Remove the temp DB dir when the test process exits. Before this every
+    # run left ~70 MB behind; 53 leftovers filled the disk to 97% (2026-12-07).
+    import atexit, shutil
+    atexit.register(shutil.rmtree, str(_tmp), True)
     # fused/room4_enforce derives its budget file, changelog and history
     # from ONE_DB's directory, so the temp DB isolates those too.
 elif _resolve(os.environ["ONE_DB"]) == _resolve(_PROD_DB):
