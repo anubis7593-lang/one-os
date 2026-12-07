@@ -390,7 +390,7 @@ def codex_round(job, prompt):
     job.check_stop()
     out, total = codex_client.run_with_budget(
         job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S,
-        resume_id=None, reasoning_effort=CODER_EFFORT,
+        resume_id=None, reasoning_effort=job.state.get("effort") or CODER_EFFORT,
         cancel_check=job.cancel_requested, usage_before=job.state.get("session_usage"),
         config_overrides=CODEX_CONTEXT_LIMITS)
     job.add_tokens(total)
@@ -635,6 +635,13 @@ def run(run_id):
             job.state["round"] = rnd
             job.save()
             prompt = _work_prompt(p)
+            try:
+                from . import lessons
+                adv = lessons.advice_block(exclude_run=job.run_id)
+                if adv:
+                    prompt += "\n" + adv + "\n"
+            except Exception:
+                pass
             if feedback:
                 # A fresh Codex session per round: the work so far is in the
                 # git workspace, so only the change list and the problems are
@@ -659,8 +666,24 @@ def run(run_id):
                 deliver(job, p, summary, ev)
                 return
             feedback = problems
+            try:
+                from . import lessons
+                stage = "review" if job.state.get("verified_round") == rnd else "verify"
+                sigs = lessons.record(job.run_id, stage, problems)
+                again = lessons.repeated(job.state.get("sigs"), sigs)
+                job.state["sigs"] = sorted(set(job.state.get("sigs") or []) | set(sigs))
+                if again:
+                    # Same problem a second time: the method did not work.
+                    # Change it instead of retrying the same way.
+                    job.state["effort"] = "high"
+                    feedback = list(feedback) + [
+                        "注意：同一类问题（%s）已经第二次出现，说明上一轮的做法无效。"
+                        "请先重新分析原因，换一种实现方法，不要重复上一轮的改法。" % "、".join(again)]
+                    job.step("换方法", "重复的问题：%s；推理强度提高到 high，要求换做法" % "、".join(again))
+            except Exception as e:
+                job.step("经验记录失败", str(e)[:300], 0, "error")
             job.state["verified_round"] = None
-            job.state["pending_feedback"] = problems
+            job.state["pending_feedback"] = feedback
             job.state["last_problems"] = problems
             job.save()
     except Stop as s:
