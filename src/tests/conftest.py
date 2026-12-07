@@ -31,8 +31,10 @@ def _resolve(p):
 
 
 if not os.environ.get("ONE_DB"):
-    os.environ["ONE_DB"] = str(
-        Path(tempfile.mkdtemp(prefix="oneos-test-db-")) / "one.db")
+    _tmp = Path(tempfile.mkdtemp(prefix="oneos-test-db-"))
+    os.environ["ONE_DB"] = str(_tmp / "one.db")
+    # fused/room4_enforce derives its budget file, changelog and history
+    # from ONE_DB's directory, so the temp DB isolates those too.
 elif _resolve(os.environ["ONE_DB"]) == _resolve(_PROD_DB):
     raise RuntimeError(
         "refusing to run tests against the live service DB: ONE_DB=%s. "
