@@ -42,8 +42,14 @@ ONE_BUDGET_TOTAL = int(os.environ.get("ONE_BUDGET_TOTAL", "1000000"))
 # 此前是写死的绝对路径：任何导入真实 fused 模块的进程（包括调试实例）
 # 都会写生产预算文件，与 db.read_global_budget（跟 ONE_DB 走）不一致。
 BUDGET_FILE = os.environ.get("ONE_BUDGET_FILE", "/root/one-os/data/one-budget.json")
-CHANGELOG_FILE = "/root/one-os/data/one-change-log.jsonl"
-HISTORY_FILE = "/root/one-os/data/one-history.json"
+# Change log / history live next to the instance's database (ONE_DB),
+# or in ONE_DATA_DIR when set. Default is unchanged for production
+# (/root/one-os/data). Before this they were hard-coded, so an isolated
+# instance wrote its call history into production's data directory.
+_DATA_DIR = os.environ.get("ONE_DATA_DIR") or (
+    os.path.dirname(os.environ["ONE_DB"]) if os.environ.get("ONE_DB") else "/root/one-os/data")
+CHANGELOG_FILE = os.path.join(_DATA_DIR, "one-change-log.jsonl")
+HISTORY_FILE = os.path.join(_DATA_DIR, "one-history.json")
 HISTORY_MAX = 5 * 1024 * 1024
 
 

@@ -502,11 +502,19 @@ def set_flag(c,key,value):
 # 门禁（gateway._precheck）见 error 即拒绝付费调用。展示类调用方
 # 忽略 error 键（此时 used/total 为 0，仅作展示）。
 import json as _json
+def budget_file_path():
+    # One source of truth: the same file the fused reservation layer
+    # writes (room4_enforce.BUDGET_FILE honours ONE_BUDGET_FILE). Before,
+    # the gate read DB.parent/one-budget.json while reservations went to
+    # ONE_BUDGET_FILE, so an instance could check one file and spend another.
+    env=os.getenv('ONE_BUDGET_FILE')
+    return Path(env) if env else DB.parent/'one-budget.json'
 def read_global_budget():
+    bf=budget_file_path()
     try:
-        data=_json.loads((DB.parent/'one-budget.json').read_text(encoding='utf-8'))
+        data=_json.loads(bf.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        return {'used':0,'total':0,'error':'budget_config_error: 预算文件缺失：%s' % (DB.parent/'one-budget.json')}
+        return {'used':0,'total':0,'error':'budget_config_error: 预算文件缺失：%s' % bf}
     except Exception as e:
         return {'used':0,'total':0,'error':'budget_config_error: 预算文件损坏无法解析：%s' % e}
     if not isinstance(data, dict):
