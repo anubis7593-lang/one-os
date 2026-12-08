@@ -220,31 +220,6 @@ def test_lock_check_ignores_untracked_scratch_copies(env):
     assert r["status"] == "done", steps
 
 
-def test_resume_after_budget_stop_goes_straight_to_review(env):
-    # budget runs out right after the program checks pass -> resume must not pay for another Codex round
-    env["mp"].setattr(engine, "EXTEND_MAX_FACTOR", 1)   # no automatic extension in this scenario
-    def impl_and_exhaust(ws):
-        impl(ws); add_test(ws)
-        with db.db() as c:
-            c.execute("UPDATE dispatch_runs SET used_tokens=used_tokens+500000 WHERE id=?", (env["rid"],))
-    fake_codex(env, [impl_and_exhaust])
-    orig_add = engine.Job.add_tokens
-    def add_tokens(self, n):
-        orig_add(self, n)
-        if n == 1000:
-            self.spent += 500000
-    env["mp"].setattr(engine.Job, "add_tokens", add_tokens)
-    engine.run(env["rid"])
-    r, _ = run_status(env["rid"])
-    assert r["status"] == "stopped_budget"
-    env["mp"].setattr(engine.Job, "add_tokens", orig_add)
-    with db.db() as c:
-        dispatch.resume_dispatch(c, env["rid"], budget_tokens=2_000_000)
-    fake_codex(env, [])          # any Codex call would fail the test (empty action list)
-    engine.run(env["rid"])
-    r, steps = run_status(env["rid"])
-    assert r["status"] == "done", steps
-    assert len(env["calls"]["codex"]) == 1
 
 
 def test_self_job_must_change_src(env):
@@ -399,3 +374,66 @@ def test_cancel_during_codex_is_a_normal_stop_not_a_failure(env):
     assert r["status"] != "failed"
     names = [s["step"] for s in steps]
     assert "停止" in names and "失败" not in names
+
+
+def test_round_limit_cut_is_noted_and_checked_not_failed(env):
+    from src import codex_client
+    calls = []
+    def rwb(project_id, prompt, workdir, **kw):
+        calls.append(kw.get("token_limit"))
+        if len(calls) == 1:
+            impl(Path(workdir))                       # partial: code but no test yet
+            return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None,
+                    "token_limit_hit": True, "usage": {"total_tokens": 2100000}}, 2100000
+        add_test(Path(workdir))
+        return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 100
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    with db.db() as c:
+        c.execute("UPDATE dispatch_runs SET budget_tokens=1500000 WHERE id=?", (env["rid"],))
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    assert calls[0] and calls[0] >= 300000 and calls[0] <= 2000000
+    assert any("用量到本轮上限已中止" in s["detail"] for s in steps if s["step"].startswith("Codex"))
+
+
+def test_job_is_never_stopped_between_passing_checks_and_review(env):
+    # first cap tiny and rounds/hard cap exhausted -> review must still run
+    env["mp"].setattr(engine, "EXTEND_MAX_FACTOR", 1)
+    env["mp"].setattr(engine, "MAX_ROUNDS", 1)
+    from src import codex_client
+    def rwb(project_id, prompt, workdir, **kw):
+        impl(Path(workdir)); add_test(Path(workdir))
+        return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 900000
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    with db.db() as c:
+        c.execute("UPDATE dispatch_runs SET budget_tokens=200000 WHERE id=?", (env["rid"],))
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    assert any("只差复核" in s["detail"] for s in steps if s["step"] == "预算自动追加")
+
+
+def test_resume_from_verified_checkpoint_goes_straight_to_review(env):
+    # checks pass, then every reviewer model is down -> job pauses (interrupted);
+    # on resume it must NOT pay for another Codex round, only re-check and review.
+    from src import gateway
+    plan = env["plan"]
+    state = {"down": True}
+    def ask(prompt, model=None, **kw):
+        if "总规划" in prompt:
+            return json.dumps(plan, ensure_ascii=False), 10
+        return ("", 10) if state["down"] else ('{"verdict":"pass","problems":[]}', 10)
+    env["mp"].setattr(gateway, "ask", ask)
+    fake_codex(env, [lambda ws: (impl(ws), add_test(ws))])
+    engine.run(env["rid"])
+    r, _ = run_status(env["rid"])
+    assert r["status"] == "interrupted"
+    state["down"] = False
+    with db.db() as c:
+        dispatch.resume_dispatch(c, env["rid"], budget_tokens=2_000_000)
+    fake_codex(env, [])           # any Codex call would fail the test (empty action list)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "done", steps
+    assert len(env["calls"]["codex"]) == 1

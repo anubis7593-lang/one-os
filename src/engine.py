@@ -59,6 +59,12 @@ DIFF_REVIEW_CHARS = 60000
 EXTEND_MAX_FACTOR = float(os.getenv("ONE_ENGINE_EXTEND_MAX_FACTOR", "4"))
 EXTEND_MIN_STEP = int(os.getenv("ONE_ENGINE_EXTEND_MIN_STEP", "300000"))
 GLOBAL_RESERVE = int(os.getenv("ONE_ENGINE_GLOBAL_RESERVE", "500000"))
+REVIEW_ALLOWANCE = int(os.getenv("ONE_ENGINE_REVIEW_ALLOWANCE", "300000"))
+# One Codex round may use at most max(ROUND_MIN_LIMIT, first budget) tokens
+# (and never more than the job's remaining hard cap). Run 116: a single round
+# used 6.2M (113 tool calls). The round is killed at the limit; the partial
+# work in the workspace goes through the normal checks.
+ROUND_MIN_LIMIT = int(os.getenv("ONE_ENGINE_ROUND_MIN_LIMIT", "2000000"))
 # Every Codex tool call re-sends the whole context, so context size times
 # call count is the cost. Measured (run 109): three search outputs of
 # 16-30k chars lifted every later request to ~40k tokens. Cap tool output
@@ -225,6 +231,18 @@ class Job:
         hard = int(first * EXTEND_MAX_FACTOR)
         gb = self.d.read_budget()
         global_left = (gb["total"] - gb["used"]) if gb.get("total") else None
+        if self.state.get("verified_round") and self.state.get("verified_round") == self.state.get("round"):
+            # Program checks passed; only the (cheap) review is left. Never
+            # stop a job here -- run 116 spent 9.3M and died one step short.
+            if global_left is None or global_left > GLOBAL_RESERVE + REVIEW_ALLOWANCE:
+                old = self.budget
+                self.budget = max(self.budget, self.spent + REVIEW_ALLOWANCE)
+                with db() as c:
+                    c.execute("UPDATE dispatch_runs SET budget_tokens=? WHERE id=?", (self.budget, self.run_id))
+                self.state.setdefault("extensions", []).append({"from": old, "to": self.budget, "spent": self.spent, "why": "review pending"})
+                self.save()
+                self.step("预算自动追加", "%d → %d（程序验收已通过，只差复核，不能在这里停）" % (old, self.budget))
+                return True
         if self.state.get("round", 0) >= MAX_ROUNDS:
             self.state["extend_refused"] = "已到最大轮数"
             return False
@@ -469,10 +487,16 @@ def codex_round(job, prompt):
         raise Stop("cancelled", "用户取消，Codex 进程已终止")
 
 
+def round_token_limit(job):
+    first = int(job.state.get("first_budget") or job.budget)
+    hard = int(first * EXTEND_MAX_FACTOR)
+    return max(300000, min(hard - job.spent, max(ROUND_MIN_LIMIT, first)))
+
+
 def _codex_call(job, prompt, tier):
     from . import codex_client
     out, total = codex_client.run_with_budget(
-        job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S, model=tier[0],
+        job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S, model=tier[0], token_limit=round_token_limit(job),
         resume_id=None, reasoning_effort=job.state.get("effort") or tier[1],
         cancel_check=job.cancel_requested, usage_before=job.state.get("session_usage"),
         config_overrides=CODEX_CONTEXT_LIMITS)
@@ -491,8 +515,10 @@ def _codex_call(job, prompt, tier):
         out.get("text", ""), len(calls),
         "\n".join("- %s: %s -> exit %s" % (c["name"], c["arguments"][:300], c.get("exit_code"))
                   for c in calls)))
-    job.step("Codex 第 %d 轮" % rnd, "%s；耗时 %ss，工具调用 %d 次，改动 %d 个文件" % (
-        tier[0], out.get("elapsed_s"), len(calls), len(out.get("changed_files") or [])), total)
+    cut = "；用量到本轮上限已中止" if out.get("token_limit_hit") else ""
+    job.step("Codex 第 %d 轮" % rnd, "%s；耗时 %ss，工具调用 %d 次，改动 %d 个文件%s" % (
+        tier[0], out.get("elapsed_s"), len(calls), len(out.get("changed_files") or []), cut), total,
+        "error" if cut else "ok")
     return out
 
 
@@ -828,6 +854,10 @@ def run(run_id):
             out = codex_round(job, prompt)
             summary = out.get("text", "")
             job.state["last_summary"] = summary
+            cut_note = None
+            if out.get("token_limit_hit"):
+                cut_note = ("上一轮因用量过大（%d token）被中止，工作区里是它做到的部分。下一轮请更聚焦：只读和改必要的文件，"
+                            "不要反复运行全量测试，只跑相关的测试文件。" % int((out.get("usage") or {}).get("total_tokens") or 0))
             ok, problems, ev = verify(job, p)
             job.step("程序验收 第 %d 轮" % rnd, "通过" if ok else "；".join(problems)[:1500],
                      0, "ok" if ok else "error")
@@ -838,7 +868,7 @@ def run(run_id):
             if ok:
                 deliver(job, p, summary, ev)
                 return
-            feedback = problems
+            feedback = list(problems) + ([cut_note] if cut_note else [])
             try:
                 from . import lessons
                 stage = "review" if job.state.get("verified_round") == rnd else "verify"

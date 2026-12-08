@@ -112,3 +112,63 @@ def test_config_overrides_whitelisted(monkeypatch, tmp_path):
         cc.run("x", str(tmp_path), config_overrides={"sandbox_mode": 1})
     with pytest.raises(cc.CodexError):
         cc.run("x", str(tmp_path), config_overrides={"tool_output_token_limit": "1; rm"})
+
+
+# ---- in-flight token limit -------------------------------------------------
+def _fake_session(sessions, thread_id, totals):
+    d = sessions / "2026" / "12" / "08"; d.mkdir(parents=True, exist_ok=True)
+    f = d / ("rollout-2026-12-08T00-00-00-%s.jsonl" % thread_id)
+    with open(f, "w") as fh:
+        for t in totals:
+            fh.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": t, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": t + 10}}}}) + "\n")
+    return f
+
+
+import json  # noqa: E402
+
+
+def test_rollout_usage_reads_latest_total(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc, "SESSIONS_DIR", tmp_path)
+    _fake_session(tmp_path, "0123abcd-0000-0000-0000-000000000001", [100, 5000, 90000])
+    assert cc._rollout_usage("0123abcd-0000-0000-0000-000000000001", {})["total_tokens"] == 90010
+    assert cc._rollout_usage("ffffffff-0000-0000-0000-000000000009", {}) is None
+
+
+def test_round_is_killed_at_token_limit_and_partial_usage_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc, "SESSIONS_DIR", tmp_path / "sess")
+    tid = "0123abcd-0000-0000-0000-000000000002"
+    _fake_session(tmp_path / "sess", tid, [100, 800000, 2500000])      # already over the limit
+    marker = tmp_path / "alive"
+    script = ('echo \'{"type":"thread.started","thread_id":"%s"}\'; '
+              '(sleep 4; touch %s) & sleep 30' % (tid, marker))
+    t0 = time.time()
+    with pytest.raises(cc.CodexTokenLimit) as ei:
+        cc._run_killable(["/bin/bash", "-c", script], "", 60, None, str(tmp_path), poll_s=0.2, token_limit=1000000)
+    assert time.time() - t0 < 6
+    assert ei.value.usage["total_tokens"] == 2500010
+    time.sleep(4.5)
+    assert not marker.exists(), "child survived the kill"
+
+
+def test_under_the_limit_nothing_is_killed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc, "SESSIONS_DIR", tmp_path / "sess")
+    tid = "0123abcd-0000-0000-0000-000000000003"
+    _fake_session(tmp_path / "sess", tid, [100, 2000])
+    r = cc._run_killable(["/bin/bash", "-c", 'echo \'{"type":"thread.started","thread_id":"%s"}\'; sleep 2; echo done' % tid],
+                         "", 60, None, str(tmp_path), poll_s=0.2, token_limit=1000000)
+    assert r.returncode == 0 and "done" in r.stdout
+
+
+def test_run_returns_partial_result_when_limit_hit(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise cc.CodexTokenLimit("limit", usage={"input_tokens": 3000000, "output_tokens": 5000, "total_tokens": 3005000},
+                                 output='{"type":"thread.started","thread_id":"0123abcd-0000-0000-0000-000000000004"}\n'
+                                        '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"working"}}\n')
+    monkeypatch.setattr(cc, "config", lambda: ("https://x.invalid", "k", cc.DEFAULT_MODEL))
+    monkeypatch.setattr(cc, "binary_path", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(cc, "check_workdir", lambda w: str(w))
+    monkeypatch.setattr(cc, "_run_killable", boom)
+    (tmp_path / "f.txt").write_text("x")
+    out = cc.run("x", str(tmp_path), token_limit=1000)
+    assert out["token_limit_hit"] and out["usage"]["total_tokens"] == 3005000 and out["text"] == "working"

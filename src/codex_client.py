@@ -311,7 +311,7 @@ def _check_prompt_transport(prompt):
 
 def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
         resume_id=None, reasoning_effort=None, cancel_check=None, usage_before=None,
-        config_overrides=None):
+        config_overrides=None, token_limit=None):
     """Run one `codex exec` turn in a confined workdir.
 
     Returns {'exit_code', 'text', 'usage', 'changed_files', 'elapsed_s',
@@ -375,7 +375,19 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
                "--skip-git-repo-check", "-m", use_model] + extra + ["-C", workdir, "-"]
     started = time.time()
     try:
-        r = _run_killable(cmd, prompt, t, env, workdir, cancel_check)
+        r = _run_killable(cmd, prompt, t, env, workdir, cancel_check, token_limit=token_limit)
+    except CodexTokenLimit as tl:
+        # Not an error: the round was stopped at its limit. Return what the
+        # session did so far (partial work is in the workspace) and the
+        # usage read from the session file, so the budget is settled on facts.
+        texts, _u, _e, _f, calls = _parse_jsonl((tl.output or "")[:MAX_OUTPUT_CHARS * 2])
+        after = _snapshot(workdir)
+        changed = sorted(set(after) - set(before)) + sorted(
+            p for p in set(before) & set(after) if _file_md5(Path(workdir) / p) != before_md5.get(p))
+        return {"exit_code": -9, "text": "\n\n".join(texts), "usage": tl.usage or {}, "changed_files": changed,
+                "elapsed_s": round(time.time() - started, 1), "truncated": False, "tool_calls": calls,
+                "thread_id": _thread_id(tl.output or "") , "session_usage": tl.usage, "token_limit_hit": True,
+                "finish_reason": "token_limit"}
     except subprocess.TimeoutExpired:
         raise CodexError("Codex 执行超时（%d 秒），已终止" % t)
     except OSError as e:
@@ -424,7 +436,49 @@ def run(prompt, workdir, sandbox="workspace-write", timeout=None, model=None,
             "finish_reason": _fr or "stop"}
 
 
-def _run_killable(cmd, prompt, timeout, env, cwd, cancel_check=None, poll_s=1.0):
+SESSIONS_DIR = Path(os.getenv("ONE_CODEX_SESSIONS", os.path.expanduser("~/.codex/sessions")))
+
+
+def _rollout_usage(thread_id, cache):
+    """Running token usage of a live Codex session, read from the session
+    file Codex writes (token_count events, updated after every model
+    request). Returns the usage dict or None. cache holds the file path."""
+    try:
+        path = cache.get("path")
+        if not path:
+            hits = list(SESSIONS_DIR.glob("**/rollout-*-%s.jsonl" % thread_id))
+            if not hits:
+                return None
+            path = cache["path"] = hits[0]
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            f.seek(max(0, size - 400000))
+            tail = f.read().decode("utf-8", errors="replace")
+        last = None
+        for ln in tail.splitlines():
+            if '"token_count"' not in ln:
+                continue
+            try:
+                j = json.loads(ln)
+            except Exception:
+                continue
+            info = (j.get("payload") or {}).get("info") or {}
+            if isinstance(info.get("total_token_usage"), dict):
+                last = info["total_token_usage"]
+        return last
+    except Exception:
+        return None
+
+
+class CodexTokenLimit(CodexError):
+    """The round used more tokens than its limit; the process group was
+    killed. .usage holds the usage read from the session file."""
+    def __init__(self, msg, usage=None, output=""):
+        super().__init__(msg)
+        self.usage, self.output = usage, output
+
+
+def _run_killable(cmd, prompt, timeout, env, cwd, cancel_check=None, poll_s=1.0, token_limit=None):
     """subprocess.run equivalent that can be cancelled. The child runs in
     its own process group; on timeout or when cancel_check() returns True
     the whole group (codex plus any shell it spawned) is killed. Before
@@ -442,8 +496,26 @@ def _run_killable(cmd, prompt, timeout, env, cwd, cancel_check=None, poll_s=1.0)
             pass
         deadline = time.time() + timeout
         reason = None
+        tick = 0
+        thread_id, cache, limit_usage = None, {}, None
         while p.poll() is None:
-            if time.time() > deadline:
+            tick += 1
+            if token_limit and tick % 3 == 0:
+                try:
+                    if thread_id is None:
+                        # pread: the child shares this file's offset, never seek it
+                        head = os.pread(fout.fileno(), 4000, 0).decode("utf-8", errors="replace")
+                        m = re.search(r'"thread_id"\s*:\s*"([0-9a-fA-F-]{8,64})"', head)
+                        thread_id = m.group(1) if m else None
+                    if thread_id:
+                        u = _rollout_usage(thread_id, cache)
+                        if u and int(u.get("total_tokens") or 0) > token_limit:
+                            reason, limit_usage = "token_limit", u
+                except Exception:
+                    pass
+            if reason:
+                pass
+            elif time.time() > deadline:
                 reason = "timeout"
             elif cancel_check is not None:
                 try:
@@ -466,6 +538,8 @@ def _run_killable(cmd, prompt, timeout, env, cwd, cancel_check=None, poll_s=1.0)
         raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
     if reason == "cancel":
         raise CodexCancelled("Codex 执行已取消（进程组已终止）")
+    if reason == "token_limit":
+        raise CodexTokenLimit("本轮用量超过上限 %d token，Codex 进程已终止" % token_limit, usage=limit_usage, output=out)
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
