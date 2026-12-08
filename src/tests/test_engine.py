@@ -387,3 +387,15 @@ def test_differently_worded_review_fails_still_escalate(env):
     assert r["status"] == "done", steps
     assert models[:2] == ["openai/gpt-5.6-luna"] * 2 and models[2] == "openai/gpt-6.2-sol"
     assert any(s["step"] == "换方法" for s in steps)
+
+
+def test_cancel_during_codex_is_a_normal_stop_not_a_failure(env):
+    from src import codex_client
+    def rwb(project_id, prompt, workdir, **kw):
+        raise codex_client.CodexCancelled("Codex 执行已取消（进程组已终止）")
+    env["mp"].setattr(codex_client, "run_with_budget", rwb)
+    engine.run(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] != "failed"
+    names = [s["step"] for s in steps]
+    assert "停止" in names and "失败" not in names

@@ -463,6 +463,14 @@ def codex_round(job, prompt):
     job.check_stop()
     tier = CODER_TIERS[min(job.state.get("tier", 1), len(CODER_TIERS) - 1)]
     job.state["model"] = tier[0]
+    try:
+        return _codex_call(job, prompt, tier)
+    except codex_client.CodexCancelled:
+        raise Stop("cancelled", "用户取消，Codex 进程已终止")
+
+
+def _codex_call(job, prompt, tier):
+    from . import codex_client
     out, total = codex_client.run_with_budget(
         job.pid, prompt, str(job.ws), timeout=CODEX_TIMEOUT_S, model=tier[0],
         resume_id=None, reasoning_effort=job.state.get("effort") or tier[1],
