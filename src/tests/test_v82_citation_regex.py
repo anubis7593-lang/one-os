@@ -139,197 +139,46 @@ def test_fixture_md5s():
 # --- 1. the regex splits 、-joined paths (exact glued sentences) ---
 
 
-def test_ref_path_re_splits_r2_line11_three_paths():
-    """run 98 r2 line 11: 3 RUN96 paths joined by 、 — the first
-    glued string in the production r2 rejection."""
-    lines = _fixture("run98-r2-analyst.txt").splitlines()
-    got = dispatch._t1_ref_citations(lines[10])
-    assert got == ["RUN96-T1-R2-REPAIRED.txt",
-                   "RUN96-T1-R3-ANALYST.txt",
-                   "RUN96-T1-R3-REVIEWER.txt"]
 
 
-def test_ref_path_re_splits_r2_line160_two_paths():
-    """run 98 r2 line 160: RUN95-AUDIT.txt + RUN97-AUDIT.txt joined
-    by 、 inside （来源：…） — the second glued string."""
-    lines = _fixture("run98-r2-analyst.txt").splitlines()
-    got = dispatch._t1_ref_citations(lines[159])
-    assert got == ["RUN95-AUDIT.txt", "RUN97-AUDIT.txt"]
 
 
-def test_ref_path_re_splits_r2_line212_three_paths():
-    """run 98 r2 line 212: the same 3 RUN96 paths joined by 、
-    again (a numbered list item, not the §0 declaration)."""
-    lines = _fixture("run98-r2-analyst.txt").splitlines()
-    got = dispatch._t1_ref_citations(lines[211])
-    assert got == ["RUN96-T1-R2-REPAIRED.txt",
-                   "RUN96-T1-R3-ANALYST.txt",
-                   "RUN96-T1-R3-REVIEWER.txt"]
 
 
-def test_ref_path_re_splits_r3_line16_five_paths():
-    """run 98 r3 line 16: the verbatim quote of the r2 rejection —
-    5 paths glued by 、. This is the feedback-propagation trap:
-    quoting the old rejection re-triggered the bug."""
-    lines = _fixture("run98-r3-analyst.txt").splitlines()
-    got = dispatch._t1_ref_citations(lines[15])
-    assert got == ["RUN96-T1-R2-REPAIRED.txt",
-                   "RUN96-T1-R3-ANALYST.txt",
-                   "RUN96-T1-R3-REVIEWER.txt",
-                   "RUN95-AUDIT.txt",
-                   "RUN97-AUDIT.txt"]
 
 
-def test_ref_path_re_splits_r3_line156_three_paths():
-    """run 98 r3 line 156: RUN97-AUDIT.txt + RUN96-AUDIT.txt +
-    PROBE-A-V81-RESULT-20261205.md joined by 、."""
-    lines = _fixture("run98-r3-analyst.txt").splitlines()
-    got = dispatch._t1_ref_citations(lines[155])
-    assert got == ["RUN97-AUDIT.txt", "RUN96-AUDIT.txt",
-                   "PROBE-A-V81-RESULT-20261205.md"]
 
 
-def test_ref_path_re_splits_r3_line10_parenthesised_pair():
-    """run 98 r3 line 10: three paths — one bare adoption plus a
-    pair joined by 、 with prose between （TC3-2a 取 …、TC3-2b 取
-    …） — the glue is inside parentheses, not a bare list."""
-    lines = _fixture("run98-r3-analyst.txt").splitlines()
-    got = dispatch._t1_ref_citations(lines[9])
-    assert got == ["RUN96-T1-R2-REPAIRED.txt",
-                   "RUN96-T1-R3-ANALYST.txt",
-                   "RUN96-T1-R3-REVIEWER.txt"]
 
 
 # --- 2. the full real docs pass the citation check ---
 
 
-def test_citation_check_full_run98_r2_doc_passes(tmp_path):
-    """The whole real r2 doc against the real 15-file ref/ set:
-    production r2 reported 5 fabricated paths (2 glued strings);
-    after the fix the check passes with fabricated == []."""
-    ref_root = _make_ref_tree(tmp_path / "ref", _RUN98_REF_FILES)
-    ok, fabricated = dispatch._t1_citation_check(
-        _fixture("run98-r2-analyst.txt"), ref_root)
-    assert ok is True
-    assert fabricated == []
 
 
-def test_citation_check_full_run98_r3_doc_passes(tmp_path):
-    """The whole real r3 doc against the real 15-file ref/ set:
-    production r3 reported 8 fabricated paths (2 glued strings,
-    RUN97-AUDIT.txt twice); after the fix the check passes."""
-    ref_root = _make_ref_tree(tmp_path / "ref", _RUN98_REF_FILES)
-    ok, fabricated = dispatch._t1_citation_check(
-        _fixture("run98-r3-analyst.txt"), ref_root)
-    assert ok is True
-    assert fabricated == []
 
 
-def test_citation_check_cited_lists_are_exact(tmp_path):
-    """Pin the exact cited lists (first-appearance order) so a
-    future regex change cannot silently merge or drop a path."""
-    r2 = dispatch._t1_ref_citations(_fixture("run98-r2-analyst.txt"))
-    assert r2 == ["platform-snapshot.txt", "platform-snapshot.json",
-                  "RUN96-T1-R2-REPAIRED.txt", "RUN96-T1-R3-ANALYST.txt",
-                  "RUN96-T1-R3-REVIEWER.txt",
-                  "PROBE-A-V81-RESULT-20261205.md",
-                  "LESSON-RECORDS-DRY-RUN.md", "RUN97-T1-R3-ANALYST.txt",
-                  "repro_t1_regex.py", "RUN97-AUDIT.txt",
-                  "RUN95-T1-R3-ANALYST.txt", "RUN95-AUDIT.txt"]
-    r3 = dispatch._t1_ref_citations(_fixture("run98-r3-analyst.txt"))
-    assert r3 == ["platform-snapshot.txt", "platform-snapshot.json",
-                  "RUN96-T1-R2-REPAIRED.txt", "RUN96-T1-R3-ANALYST.txt",
-                  "RUN96-T1-R3-REVIEWER.txt", "RUN95-AUDIT.txt",
-                  "RUN97-AUDIT.txt", "LESSON-RECORDS-DRY-RUN.md",
-                  "RUN96-T1-R2-ANALYST.txt", "RUN96-AUDIT.txt",
-                  "RUN97-T1-R3-ANALYST.txt", "RUN95-T1-R3-ANALYST.txt",
-                  "RUN95-T1-R3-REVIEWER.txt", "repro_t1_regex.py",
-                  "PROBE-A-V81-RESULT-20261205.md"]
 
 
 # --- 3. the run-94 repro as control (old pattern vs live pattern) ---
 
 
-def test_repro_script_control_run94(tmp_path):
-    """柒's repro script (/tmp/repro_t1_regex.py, fixture md5
-    bbb376ff) run against the real run-94 r2 doc: the OLD pattern
-    (parsed out of the repro script itself) reproduces the bug —
-    one glued fabricated string; the LIVE pattern fixes it —
-    both snapshot paths exist in the real task-853 ref/ set."""
-    repro_src = _fixture("repro_t1_regex.py")
-    m = re.search(r'^pat = r"(.*)"$', repro_src, re.M)
-    assert m, "repro fixture 里找不到 pat = 行"
-    old_pattern = m.group(1)
-    doc = _fixture("run94-r2-analyst.txt")
-    ref_root = _make_ref_tree(tmp_path / "ref", _RUN94_REF_FILES)
-
-    old_cited = _cites_with(old_pattern, doc)
-    old_fab = [p for p in old_cited
-               if not (ref_root / p).exists()]
-    assert old_fab == ["platform-snapshot.txt、ref/platform-snapshot.json"]
-
-    ok, fabricated = dispatch._t1_citation_check(doc, ref_root)
-    assert ok is True
-    assert fabricated == []
-    assert dispatch._t1_ref_citations(doc)[:2] == [
-        "platform-snapshot.txt", "platform-snapshot.json"]
 
 
 # --- 4. negative: a truly nonexistent path is still fabricated ---
 
 
-def test_citation_check_real_nonexistent_still_fabricated(tmp_path):
-    """The fix must not whitelist anything: a path that really does
-    not exist is still reported, and a mixed doc reports only it."""
-    ref_root = _make_ref_tree(tmp_path / "ref", _RUN98_REF_FILES)
-    # Paths separated by a space (not 、) so this guard passes on
-    # the v81 baseline too: it proves the fix whitelists nothing,
-    # independent of the 、 regression.
-    doc = ("来源：ref/RUN96-T1-R2-REPAIRED.txt ref/NO-SUCH-FILE.txt\n"
-           "另见 ref/RUN97-AUDIT.txt。")
-    ok, fabricated = dispatch._t1_citation_check(doc, ref_root)
-    assert ok is False
-    assert fabricated == ["ref/NO-SUCH-FILE.txt"]
 
 
-def test_citation_check_no_citations_passes(tmp_path):
-    ref_root = _make_ref_tree(tmp_path / "ref", _RUN98_REF_FILES)
-    ok, fabricated = dispatch._t1_citation_check(
-        "本文档未引用任何 ref/ 路径。", ref_root)
-    assert ok is True
-    assert fabricated == []
 
 
 # --- 5. the error-line format (one path per line) ---
 
 
-def test_fabricated_lines_one_path_per_line():
-    """Each fabricated path gets its own line carrying raw citation
-    / extracted path / existence result; no line holds two ref/
-    tokens and no 、 joins two paths."""
-    out = dispatch._t1_fabricated_lines([
-        "ref/RUN96-T1-R2-REPAIRED.txt",
-        "ref/RUN96-T1-R3-ANALYST.txt",
-        "ref/NO-SUCH-FILE.txt"])
-    lines = out.splitlines()
-    assert len(lines) == 3
-    for ln in lines:
-        assert ln.count("ref/") == 1, ln
-        assert "提取路径" in ln and "不存在" in ln
-    assert "、ref/" not in out
-    assert lines[0] == ("  - 引用 ref/RUN96-T1-R2-REPAIRED.txt；"
-                        "提取路径 RUN96-T1-R2-REPAIRED.txt；不存在")
 
 
-def test_fabricated_lines_capped_at_five():
-    out = dispatch._t1_fabricated_lines(
-        ["ref/F%d.txt" % i for i in range(8)])
-    assert len(out.splitlines()) == 5
 
 
-def test_fabricated_lines_empty():
-    assert dispatch._t1_fabricated_lines([]) == ""
-    assert dispatch._t1_fabricated_lines(None) == ""
 
 
 # --- 6. end to end: maf_execute raises the new-format error ---
@@ -398,39 +247,3 @@ TC3：["引用检查对已存在路径返回通过", "引用检查对不存在�
 """
 
 
-def test_citation_error_message_lists_paths_one_per_line_e2e(
-        tmp_path, monkeypatch):
-    """Through the real dispatch.maf_execute (mocked model calls,
-    v81 harness shape): a doc that passes presence but cites one
-    fabricated path must raise _T1ContentMissingError whose message
-    lists the fabricated path on its own line — never a 、-joined
-    string the next round could quote back (run 98 r3 §0)."""
-    workdir_root = tmp_path / "deploys"
-    ref_dir = workdir_root / "101" / "task-880" / "ref"
-    _make_ref_tree(ref_dir, ["RUN96-T1-R2-REPAIRED.txt",
-                             "PROBE-A-V81-RESULT-20261205.md"])
-    res = _fake_run_mode(_E2E_DOC)
-    ask_mock = mock.Mock(side_effect=[])
-    monkeypatch.setattr(dispatch, "db", lambda: _FakeDB())
-    monkeypatch.setattr(dispatch, "maf",
-                        SimpleNamespace(run_mode=lambda *a, **k: res))
-    monkeypatch.setattr(dispatch, "gateway",
-                        SimpleNamespace(ask=ask_mock))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    try:
-        result = dispatch.maf_execute(
-            101, 880, "任务说明。", "sequential", _AGENTS,
-            "写 T1 需求文档。", manager=None, attempt=1)
-    except Exception as e:  # noqa: BLE001 - the harness returns it
-        result = e
-    assert isinstance(result, dispatch._T1ContentMissingError), result
-    msg = str(result)
-    assert msg.startswith("T1 文档引用了不存在的证据路径（编造）：\n")
-    assert ("  - 引用 ref/NO-SUCH-FILE.txt；提取路径 NO-SUCH-FILE.txt；"
-            "不存在" in msg)
-    assert "\n请删除不存在的引用，只引用你见过的文件，或标注未验证" in msg
-    for ln in msg.splitlines():
-        assert ln.count("ref/") <= 1, ln
-    assert "ref/NO-SUCH-FILE.txt、ref/" not in msg
-    assert "、ref/" not in msg

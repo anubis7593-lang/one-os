@@ -213,59 +213,14 @@ def test_helper_reapply_fails_cleanly():
 
 # ---- item 1: driver wiring (protocol, staging, exclusions) ----
 
-def test_safe_edit_protocol_in_code_prompt():
-    # The protocol is part of the base code-kind prompt (never
-    # degraded): it names the helper + patch file and both
-    # prohibitions (double-quoted apply_patch argument, perl/sed
-    # one-liners) that killed run 83 r1/r3.
-    prompt = dispatch._build_codex_prompt(
-        "E005", "测试任务", "目标文件：src/static/app.js",
-        "/tmp/wd", dispatch.CODE_KIND_CODE, ["src/static/app.js"])
-    assert "oneos_patch.py" in prompt
-    assert "oneos.patch" in prompt
-    assert "ONEOS_PATCH" in prompt
-    assert "双引号" in prompt
-    assert "perl/sed" in prompt
-    assert "不要改 oneos_patch.py" in prompt
 
 
-def test_stage_patch_helper_copies():
-    _require_helper()
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp) / "repo"
-        (repo / "src").mkdir(parents=True)
-        shutil.copyfile(Path(oneos_patch.__file__), repo / "src" / "oneos_patch.py")
-        wd = Path(tmp) / "workdir"
-        wd.mkdir()
-        dst = dispatch._stage_patch_helper(repo, wd)
-        assert dst == wd / "oneos_patch.py"
-        assert dst.read_bytes() == (repo / "src" / "oneos_patch.py").read_bytes()
 
 
-def test_stage_patch_helper_missing_raises():
-    # Without the helper in the repo the run must fail loudly and
-    # early, not silently fall back to the broken shell path.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp) / "repo"
-        (repo / "src").mkdir(parents=True)
-        wd = Path(tmp) / "workdir"
-        wd.mkdir()
-        with pytest.raises(RuntimeError):
-            dispatch._stage_patch_helper(repo, wd)
 
 
-def test_changed_files_excludes_helper_and_patch():
-    before = {"src/static/app.js": "aaa", "oneos_patch.py": "hhh",
-              "oneos.patch": "ppp"}
-    after = {"src/static/app.js": "bbb", "oneos_patch.py": "hhh2",
-             "oneos.patch": "ppp2"}
-    assert dispatch._codex_changed_files(before, after) == ["src/static/app.js"]
 
 
-def test_t2_new_files_excludes_helper_and_patch():
-    actual = ["src/static/app.js", "oneos_patch.py", "oneos.patch", "DESIGN.md"]
-    baseline = {"src/static/app.js"}
-    assert dispatch._t2_new_files(actual, baseline) == ["DESIGN.md"]
 
 
 # ---- item 2: tool-call recording from the --json stdout stream ----
@@ -340,18 +295,8 @@ def test_parse_jsonl_exit_code_falls_back_to_output_text():
     assert tool_calls[0]["exit_code"] == 255
 
 
-def test_tool_calls_summary_plan_only():
-    s = dispatch._tool_calls_summary([])
-    assert "0 次" in s
-    assert "只回文字" in s
 
 
-def test_tool_calls_summary_failed_calls():
-    _t, _u, _e, _f, tool_calls = _parse_fixture("v71_stdout_r1.jsonl")
-    s = dispatch._tool_calls_summary(tool_calls)
-    assert "2 次" in s
-    assert "exit 1" in s
-    assert "Failed to find expected lines" in s or "/n8n/workflows" in s
 
 
 def test_run_result_carries_tool_calls(monkeypatch, tmp_path):

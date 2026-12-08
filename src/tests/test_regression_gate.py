@@ -262,29 +262,10 @@ def _facts_db(tmp_path, with_success=True):
     return str(p)
 
 
-def test_e1_success_record_injects_real_version_and_backup(tmp_path):
-    ok, text = dispatch._read_prod_deploy_facts(_facts_db(tmp_path))
-    assert ok is True
-    assert "20261201-002414" in text
-    assert "/root/one-os/deploys/1/ONE-OS/backups/20261201-002418" in text
-    assert "run 7" in text
 
 
-def test_e2_no_success_record_says_so_plainly(tmp_path):
-    ok, text = dispatch._read_prod_deploy_facts(_facts_db(tmp_path, with_success=False))
-    assert ok is True
-    assert "无部署记录" in text
-    assert "20261201" not in text
 
 
-def test_e3_plan_mode_injects_non_plan_mode_unchanged(tmp_path):
-    db = _facts_db(tmp_path)
-    ctx, block = dispatch._plan_task_ctx("用户指令：做 T8", "maf:plan", db)
-    assert block is None
-    assert "20261201-002414" in ctx
-    ctx2, block2 = dispatch._plan_task_ctx("用户指令：做 T1", "maf:sequential", db)
-    assert block2 is None
-    assert ctx2 == "用户指令：做 T1"
 
 
 # ================================================================ F. V39 五态结算判定

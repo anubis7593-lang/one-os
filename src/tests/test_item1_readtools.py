@@ -75,148 +75,36 @@ def _payload(tmp_path, n=3, batch="lesson-sync-test"):
 
 # --- staging: gate -------------------------------------------------------
 
-def test_stage_lesson_records_non_autonomous_noop(tmp_path):
-    src = _payload(tmp_path)
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, "普通任务，无标签无实例",
-                                         source_dir=src)
-    assert res["staged"] == [] and res["error"] == "not-autonomous"
-    assert not (wd / "ref").exists()
 
 
-def test_stage_lesson_records_tag_without_instance_noop(tmp_path):
-    src = _payload(tmp_path)
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _TAG_ONLY_CTX, source_dir=src)
-    assert res["staged"] == [] and res["error"] == "not-autonomous"
-    assert not (wd / "ref").exists()
 
 
-def test_stage_lesson_records_instance_without_tag_noop(tmp_path):
-    src = _payload(tmp_path)
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _PATH_ONLY_CTX, source_dir=src)
-    assert res["staged"] == [] and res["error"] == "not-autonomous"
-    assert not (wd / "ref").exists()
 
 
 # --- staging: happy path + byte identity ---------------------------------
 
-def test_stage_lesson_records_stages_byte_identical(tmp_path):
-    src = _payload(tmp_path, n=3)
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    assert res["error"] is None
-    assert res["staged"] == ["ref/lesson-records.md",
-                             "ref/lesson-manifest.json"]
-    assert res["batch_id"] == "lesson-sync-test" and res["records"] == 3
-    for name in ("lesson-records.md", "lesson-manifest.json"):
-        assert _md5(wd / "ref" / name) == _md5(src / name)
 
 
-def test_stage_lesson_records_real_payload(tmp_path):
-    """The actual Item 2 dry-run payload (53 records) passes the
-    validator and stages byte-identical."""
-    assert _md5(_FIX_MD) == _FIX_MD_MD5
-    assert _md5(_FIX_MF) == _FIX_MF_MD5
-    src = tmp_path / "source"
-    src.mkdir()
-    (src / "lesson-records.md").write_bytes(_FIX_MD.read_bytes())
-    (src / "lesson-manifest.json").write_bytes(_FIX_MF.read_bytes())
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    assert res["error"] is None
-    assert res["batch_id"] == _FIX_BATCH and res["records"] == 53
-    assert _md5(wd / "ref" / "lesson-records.md") == _FIX_MD_MD5
-    assert _md5(wd / "ref" / "lesson-manifest.json") == _FIX_MF_MD5
 
 
-def test_stage_lesson_records_never_writes_source(tmp_path):
-    src = _payload(tmp_path, n=3)
-    before = {n: _md5(src / n) for n in
-              ("lesson-records.md", "lesson-manifest.json")}
-    wd = tmp_path / "wd"
-    dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    after = {n: _md5(src / n) for n in
-             ("lesson-records.md", "lesson-manifest.json")}
-    assert before == after
 
 
-def test_stage_lesson_records_restores_modified_copy(tmp_path):
-    src = _payload(tmp_path, n=3)
-    wd = tmp_path / "wd"
-    dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    (wd / "ref" / "lesson-records.md").write_text("模型改过的副本",
-                                                 encoding="utf-8")
-    res = dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    assert res["error"] is None
-    assert _md5(wd / "ref" / "lesson-records.md") == _md5(src / "lesson-records.md")
 
 
 # --- staging: fail-closed validation --------------------------------------
 
-def test_stage_lesson_records_missing_source_degrades(tmp_path):
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(
-        wd, _AUTONOMOUS_CTX, source_dir=tmp_path / "no-such-dir")
-    assert res["staged"] == [] and res["records"] == 0
-    assert res["missing"] and "缺失" in (res["error"] or "")
-    assert not (wd / "ref").exists()
 
 
-def test_stage_lesson_records_bad_manifest_stages_nothing(tmp_path):
-    src = _payload(tmp_path, n=3)
-    (src / "lesson-manifest.json").write_text("{not json", encoding="utf-8")
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    assert res["staged"] == [] and res["error"] is not None
-    assert not (wd / "ref" / "lesson-manifest.json").exists()
-    assert not (wd / "ref" / "lesson-records.md").exists()
 
 
-def test_stage_lesson_records_doc_missing_record_stages_nothing(tmp_path):
-    src = _payload(tmp_path, n=3)
-    doc = (src / "lesson-records.md").read_text(encoding="utf-8")
-    (src / "lesson-records.md").write_text(
-        doc.replace("L-03", "L-99"), encoding="utf-8")
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    assert res["staged"] == [] and "L-03" in (res["error"] or "")
 
 
-def test_stage_lesson_records_nonsequential_ids_stages_nothing(tmp_path):
-    src = _payload(tmp_path, n=3)
-    mf = json.loads((src / "lesson-manifest.json").read_text(encoding="utf-8"))
-    mf["records"][2]["id"] = "L-05"
-    (src / "lesson-manifest.json").write_text(
-        json.dumps(mf, ensure_ascii=False), encoding="utf-8")
-    wd = tmp_path / "wd"
-    res = dispatch._stage_lesson_records(wd, _AUTONOMOUS_CTX, source_dir=src)
-    assert res["staged"] == [] and res["error"] is not None
 
 
 # --- wiring + merge integrity ---------------------------------------------
 
-def test_lesson_staging_wired_into_codex_execute():
-    src = inspect.getsource(dispatch.codex_execute)
-    assert "_stage_lesson_records(workdir, ctx)" in src
 
 
-def test_merged_candidate_has_both_branches():
-    """Rebase pin: the candidate must contain the self-repair SEE/locks
-    AND the Item 5 fixed E05 -- a merge that dropped either side fails
-    here. On the v78 baseline every hasattr below is False."""
-    assert callable(getattr(evolution, "platform_snapshot", None))
-    assert callable(getattr(evolution, "detect_orphaned_tasks", None))
-    assert callable(getattr(evolution, "check_repair_locks", None))
-    assert callable(getattr(evolution, "_sandbox_env", None))
-    assert callable(getattr(evolution, "check_dispatch_allowed", None))
-    assert "getattr" in getattr(evolution, "E05_BANNED_NAMES", set())
-    assert callable(getattr(dispatch, "_codex_platform_snapshot", None))
-    assert callable(getattr(dispatch, "_stage_lesson_records", None))
-    assert callable(getattr(dispatch, "_lesson_records_dir", None))
-    # Item 5 F9 fail-closed branch present in the merged evolution.
-    assert "needs_human_review" in inspect.getsource(evolution.post_deploy_check)
 
 
 def test_merged_sandbox_env_scrubs_production_paths(monkeypatch):
@@ -230,11 +118,3 @@ def test_merged_sandbox_env_scrubs_production_paths(monkeypatch):
     assert env.get("PATH")
 
 
-def test_lesson_records_dir_default_is_repo_relative(monkeypatch):
-    monkeypatch.delenv("ONE_LESSON_RECORDS_DIR", raising=False)
-    d = dispatch._lesson_records_dir()
-    assert d.name == "lesson-records"
-    assert d.parent.name == "data"
-    # Never resolves to the production root from an instance copy:
-    # it is derived from this file's own location.
-    assert str(d).startswith(str(Path(dispatch.__file__).resolve().parent.parent))

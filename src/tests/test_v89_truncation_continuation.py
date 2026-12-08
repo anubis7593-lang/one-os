@@ -208,191 +208,38 @@ def test_fixture_r3_reviewer_judged_the_truncated_version():
 
 # --- (a1) merge: r3 regression (must be identical on v88 and v89) ---
 
-def test_r3_merge_reproduces_final_exactly():
-    merged, orig, cont, _tc = _load_r3()
-    fixed, info = dispatch._maf_merge_continuation(orig, cont)
-    assert info["spliced"] is True
-    assert info["overlap_chars"] == 30
-    assert info["restart_distance"] == 0
-    assert info.get("anchor_kind") == "breakpoint"
-    assert fixed == merged
-    ok, reasons = dispatch._maf_merged_text_complete(fixed, info)
-    assert ok, reasons
 
 
 # --- (a1) merge: r2 false anchor (RED on v88, GREEN on v89) ---
 
-def test_r2_false_anchor_is_rejected_and_suffix_repaired():
-    """The production r2 signature: v88 splices on the 17-char filename
-    657 chars from the end and the self-check fails the span 3x. v89
-    must refuse that anchor and repair the mid-word seam instead."""
-    orig = _synthetic_r2_original()
-    cont = _load_r2_continuation()
-    fixed, info = dispatch._maf_merge_continuation(orig, cont)
-    assert info["spliced"] is True
-    assert info["overlap_chars"] == 7  # the "repro_t" seam, not the 17-char filename
-    assert info["restart_distance"] == 0
-    assert info.get("anchor_kind") == "suffix"
-    assert "ref/repro_t1_regex.py——先跑复现脚本" in fixed  # seamless seam
-    assert fixed[:len(orig) - 7] == orig[:len(orig) - 7]  # no tail text cut
-    ok, reasons = dispatch._maf_merged_text_complete(fixed, info)
-    assert ok, reasons
 
 
-def test_r2_v88_behaviour_is_the_production_failure():
-    """Pins the bug the fix removes: run the same pair through the OLD
-    rule (longest match anywhere in the tail, no breakpoint test) and
-    require the exact production numbers. This test documents the
-    failure; it must FAIL on v89 code (the fix changes the outcome),
-    so it is written against a local copy of the old rule, not the
-    live function."""
-    orig = _synthetic_r2_original()
-    cont = _load_r2_continuation()
-    # Old rule: longest prefix of the continuation occurring anywhere
-    # in the last 4000 chars, >= 10 chars.
-    tail = orig[-4000:]
-    best = None
-    for length in range(min(len(cont), len(tail)), 9, -1):
-        at = tail.rfind(cont[:length])
-        if at >= 0:
-            best = (length, len(orig) - (len(orig) - len(tail) + at + length))
-            break
-    assert best == (17, 657), best  # production step-1339 numbers, verbatim
-    span = cont[:17]
-    merged_old = orig[:len(orig) - len(tail) + tail.rfind(cont[:17])] + cont
-    assert merged_old.count(span) == 3
-    ok, reasons = dispatch._maf_merged_text_complete(
-        merged_old, {"spliced": True, "overlap_span": span})
-    assert not ok and any("出现 3 次" in r for r in reasons), reasons
 
 
 # --- (a1) merge: unit cases ---
 
-def test_splice_unit_far_short_match_is_not_an_anchor():
-    """A short match far from the breakpoint must not splice (it is a
-    repeated phrase, not a re-emission); plain concat keeps the tail."""
-    orig = "前文提及文件名 repro_t1_regex.py 的表格。\n\n" + "填充。" * 200 + "结尾处断在 ref/repro_t"
-    cont = "repro_t1_regex.py——继续写完余下内容。"
-    fixed, info = dispatch._maf_merge_continuation(orig, cont)
-    # The only true seam is the 7-char suffix "repro_t": suffix repair.
-    assert info.get("anchor_kind") == "suffix"
-    assert info["overlap_chars"] == 7
-    assert fixed.endswith("repro_t1_regex.py——继续写完余下内容。")
 
 
-def test_splice_unit_clean_continuation_still_plain_concat():
-    fixed, info = dispatch._maf_merge_continuation("第一段。", "第二段。")
-    assert info["spliced"] is False
-    assert info.get("anchor_kind") == "none"
-    assert fixed == "第一段。第二段。"
 
 
-def test_splice_unit_long_unique_far_match_still_splices():
-    """A >= 100-char verbatim match far from the end is not a
-    coincidence: it still splices (the v80 far-restart shape, but with
-    a long unique chunk)."""
-    chunk = "这是一段很长的逐字重发内容，" * 6  # 84 chars
-    chunk = chunk + "再补十字让它过百字长度线。再加七个字凑够。"  # 13 + 9 = 22 chars
-    assert len(chunk) >= 100, len(chunk)
-    orig = "开头。\n\n" + chunk + "\n\n" + "尾巴填充。" * 100
-    cont = chunk + "续写的新内容。"
-    fixed, info = dispatch._maf_merge_continuation(orig, cont)
-    assert info["spliced"] is True
-    assert info.get("anchor_kind") == "long"
-    assert info["overlap_chars"] == len(chunk)
-    assert fixed.count(chunk) == 1
-    assert fixed.endswith("续写的新内容。")
 
 
 # --- (b) completeness: the "六项" false positive + the report file ---
 
-def test_real_final_doc_completeness_false_positive_fixed():
-    merged, _orig, _cont, _tc = _load_r3()
-    ok, missing = dispatch._t1_completeness(merged, "需求与验收标准")
-    assert ok, missing
-    assert missing == []
 
 
-def test_completeness_report_names_check_name_only():
-    merged, _orig, _cont, _tc = _load_r3()
-    rep = dispatch._t1_completeness_report(merged, "需求与验收标准")
-    assert rep["ok"] is True
-    assert rep["missing"] == []
-    assert rep["six_items"]["triggered"] is False
-    assert rep["six_items"]["measured_from"] == "check-name-only"
-    assert rep["definitions"]["required"] is False
-    json.dumps(rep)  # must be JSON-serialisable (it lands on disk)
 
 
-def test_completeness_genuine_six_item_list_still_checked():
-    """A real six-item acceptance list is still measured: complete ->
-    pass; item 5 missing -> fail naming it. The V89 filter only skips
-    the check's own name, never a genuine list."""
-    good = ("## 验收标准\n\n以下六项验收标准：\n\n"
-            "1. 第一项判定条件：A；预期结果：B。\n"
-            "2. 第二项判定条件：A；预期结果：B。\n"
-            "3. 第三项判定条件：A；预期结果：B。\n"
-            "4. 第四项判定条件：A；预期结果：B。\n"
-            "5. 第五项判定条件：A；预期结果：B。\n"
-            "6. 第六项判定条件：A；预期结果：B。\n")
-    ok, missing = dispatch._t1_completeness(good, "需求与验收标准")
-    assert ok, missing
-    bad = good.replace("5. 第五项判定条件：A；预期结果：B。\n", "")
-    ok, missing = dispatch._t1_completeness(bad, "需求与验收标准")
-    assert not ok
-    assert missing == ["缺第 5 项"], missing
 
 
-def test_completeness_check_name_mention_alone_skips_count():
-    doc = ("## 6. 门禁求值顺序\n\n1. `_t1_completeness`——六项完整性检查，**只作提示、不拦**。\n"
-           "2. `_t1_tc_table_gate`——TC 表门。\n")
-    ok, missing = dispatch._t1_completeness(doc, "需求与验收标准")
-    assert ok, missing
 
 
 # --- (c) listed TCs: deferred placeholders + self-reference splitting ---
 
-def test_real_final_doc_tc_composition_is_honest():
-    """Total stays 3, but the composition changes: TC3-2b §0.2 now counts
-    (its assertion no longer split mid-string), the deferred §7
-    historical segment no longer counts."""
-    merged, _orig, _cont, _tc = _load_r3()
-    assert dispatch._t1_listed_tcs(merged) == 3
-    counted = []
-    for seg in dispatch._t1_tc_segments(merged):
-        has_list = bool(__import__("re").search(r"\[\s*[\"']", seg))
-        has_ref = bool(__import__("re").search(
-            r"原始指令|原始任务书|\"[^\"]{4,}\"", seg))
-        defer = any(mk in seg for mk in dispatch._T1_TC_DEFER_MARKERS)
-        if has_list and has_ref and not defer:
-            counted.append(seg[:24])
-    assert len(counted) == 3, counted
-    assert any("TC3-2b" in c for c in counted), counted
-    assert not any("TC5 系列的总数核对留" in c for c in counted), counted
 
 
-def test_deferred_tc_segment_does_not_count():
-    base = ("TC9：[\"断言一\", \"断言二\"]，原始指令引用：\"写 T1 需求文档。\"\n")
-    assert dispatch._t1_listed_tcs(base) == 1
-    deferred = ("TC9：[\"断言一\", \"断言二\"]，原始指令引用：\"写 T1 需求文档。\"\n"
-                "本条逐字内容尚未验证，留待 T2 用文件工具核对。\n")
-    assert dispatch._t1_listed_tcs(deferred) == 0
-    deferred2 = ("TC9：[\"断言一\", \"断言二\"]，原始指令引用：\"写 T1 需求文档。\"\n"
-                 "待 T2 实测补全。\n")
-    assert dispatch._t1_listed_tcs(deferred2) == 0
 
 
-def test_self_reference_inside_assertion_does_not_split():
-    """TC3-2b's assertion quotes TC3-2a; the label inside the quoted
-    list must not start a new segment (else TC3-2b loses its ref line
-    and never counts)."""
-    doc = ("**TC3-2b（仅 B 案）**\n"
-           "- `[\"修复后，用精简版文档输入输出限制函数，断言完整输出；同时与 TC3-2a 下半段相同，"
-           "用不合格文档验证三振能力\"]`\n"
-           "- 原始指令引用：\"上限是驱动常量\"\n")
-    segs = dispatch._t1_tc_segments(doc)
-    assert len(segs) == 1, segs
-    assert dispatch._t1_listed_tcs(doc) == 1
 
 
 # --- (a2) re-review closure: maf_execute wiring (v81 harness shape) ---
@@ -444,125 +291,11 @@ def _fake_run_mode(analyst_text, analyst_completion, reviewer_text):
     }
 
 
-def _run_maf_execute(tmp_path, monkeypatch, run_mode_result, ask_side_effect,
-                     title="技术方案与实现"):
-    """Run the real dispatch.maf_execute with mocked model calls.
-    Returns (result_or_error, ask_mock, workdir)."""
-    workdir_root = tmp_path / "deploys"
-    ask_mock = mock.Mock(side_effect=ask_side_effect)
-    monkeypatch.setattr(dispatch, "db", lambda: _FakeDB(title))
-    monkeypatch.setattr(dispatch, "maf",
-                        SimpleNamespace(run_mode=lambda *a, **k: run_mode_result))
-    monkeypatch.setattr(dispatch, "gateway",
-                        SimpleNamespace(ask=ask_mock))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    try:
-        result = dispatch.maf_execute(
-            101, 880, "任务说明。", "sequential", _AGENTS,
-            "写技术方案。", manager=None, attempt=1)
-        return result, ask_mock, workdir_root / "101" / "task-880"
-    except Exception as e:  # noqa: BLE001 - the harness returns it
-        return e, ask_mock, workdir_root / "101" / "task-880"
 
 
-def test_rereview_runs_on_merged_deliverable(tmp_path, monkeypatch):
-    """Analyst truncated -> continuation merges -> the reviewer MUST
-    re-review the merged final doc (not the truncated version): the
-    evidence says so, the fresh text lands in its own file, the stale
-    text is preserved, and the JSON reviewer entry is the fresh one."""
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode("截断稿正文。", cap, "复核意见：通过（截断版）。")
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        [("续写正文。", 100), ("结论：通过。终稿完整，续写部分已核对。", 200)])
-    assert not isinstance(result, Exception), result
-    evidence, used, _detail = result
-    assert ask_mock.call_count == 2
-    # The second call is the re-review: reviewer role, 8192 cap (v95 item 6), and
-    # its prompt carries the MERGED text, not the truncated version.
-    rereview_call = ask_mock.call_args_list[1]
-    assert rereview_call.kwargs["role"] == "reviewer"
-    assert rereview_call.kwargs["max_tokens"] == 8192  # v95 item 6
-    assert "截断稿正文。续写正文。" in rereview_call.args[0]
-    assert "续写终稿已重新复核，结论：通过" in evidence
-    assert "续写部分未经本轮复核" not in evidence
-    assert used == 50000 + 100 + 200
-    rereview_file = workdir / "task-880-maf-sequential-reviewer-rereview-r1.txt"
-    assert rereview_file.read_text(encoding="utf-8").startswith("结论：通过。")
-    stale_file = workdir / "task-880-maf-sequential-reviewer-truncated-r1.txt"
-    assert stale_file.read_text(encoding="utf-8") == "复核意见：通过（截断版）。"
-    landed_reviewer = (workdir / "task-880-maf-sequential-reviewer-r1.txt").read_text(
-        encoding="utf-8")
-    assert landed_reviewer.startswith("结论：通过。")
-    import json as _json
-    run_json = _json.loads(
-        (workdir / "task-880-maf-sequential-r1.json").read_text(encoding="utf-8"))
-    reviewer_entry = [o for o in run_json["outputs"] if o["agent"] == "reviewer"][0]
-    assert reviewer_entry.get("rereview") is True
-    assert reviewer_entry["text"].startswith("结论：通过。")
-    analyst_entry = [o for o in run_json["outputs"] if o["agent"] == "analyst"][0]
-    assert analyst_entry.get("continued") is True
-    assert analyst_entry["text"] == "截断稿正文。续写正文。"
 
 
-def test_rereview_reject_verdict_is_recorded_not_hidden(tmp_path, monkeypatch):
-    """A rejecting re-review is recorded in the evidence (conclusion:
-    不通过）; whether it BLOCKS submission still follows the reviewer
-    gate switch (OFF by default), so the round itself still succeeds
-    here -- the verdict must not be silently dropped."""
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode("截断稿正文。", cap, "复核意见：通过（截断版）。")
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        [("续写正文。", 100), ("结论：不通过，需返工：续写部分缺少附录。", 200)])
-    assert not isinstance(result, Exception), result
-    evidence, _used, _detail = result
-    assert "续写终稿已重新复核，结论：不通过" in evidence
-    assert ask_mock.call_count == 2
 
 
-def test_rereview_failure_fails_the_round(tmp_path, monkeypatch):
-    """Continuation succeeds but the re-review call fails twice: the
-    round fails (execution failure) instead of submitting an
-    unreviewed merged doc."""
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode("截断稿正文。", cap, "复核意见：通过（截断版）。")
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        [("续写正文。", 100),
-         RuntimeError("relay 502"), RuntimeError("relay 502")])
-    assert isinstance(result, RuntimeError), result
-    assert "重新复核失败" in str(result)
-    assert ask_mock.call_count == 3  # 1 continuation + 2 re-review tries
 
 
-def test_rereview_skipped_when_a_later_agent_is_continued(tmp_path, monkeypatch):
-    """When the REVIEWER's own output is the truncated one, the
-    deliverable (analyst) was not continued, so its review still
-    stands: no re-review call, evidence says the continuation belongs
-    to the reviewer."""
-    cap = dispatch._maf_max_tokens("sequential")
-    res = {
-        "mode": "sequential",
-        "run_id": "maf-sequential-test",
-        "outputs": [
-            {"agent": "analyst", "text": "完整稿正文。",
-             "usage": {"completion_tokens": 100}},
-            {"agent": "reviewer", "text": "复核意见被截断",
-             "usage": {"completion_tokens": cap}},
-        ],
-        "total_tokens": 50000,
-        "final_state": "done",
-        "handoff_path": "n/a",
-        "empty_reply_diagnostics": [],
-        "small_text_diagnostics": [],
-        "empty_replies": 0,
-    }
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res, [("复核意见续写。", 100)])
-    assert not isinstance(result, Exception), result
-    evidence, _used, _detail = result
-    assert ask_mock.call_count == 1
-    assert "续写补全的是 reviewer 自己的输出" in evidence
-    assert "重新复核" not in evidence

@@ -78,7 +78,14 @@ def _make_failed_run(monkeypatch, tmp_path, shape="b", used=377231):
     _tmp_db(monkeypatch, tmp_path)
     with db.db() as c:
         run_id, pid, template = create_dispatch(c, INSTR, budget_tokens=500000)
-    assert template == "功能上线"
+    assert template == "自主执行"
+    # The engine creates one task per run; these tests exercise the generic
+    # resume logic on a multi-task project, so build that shape directly.
+    from src import workflow
+    with db.db() as c:
+        c.execute("DELETE FROM tasks WHERE project_id=?", (pid,))
+        workflow.plan(c, pid, INSTR, "功能上线")
+        c.execute("UPDATE dispatch_runs SET template='功能上线' WHERE id=?", (run_id,))
     with db.db() as c:
         c.execute(
             "UPDATE dispatch_runs SET status='failed', used_tokens=?,"
@@ -187,19 +194,6 @@ def test_resume_without_new_instruction_keeps_old(monkeypatch, tmp_path):
     assert run["instruction"] == INSTR
 
 
-def test_resume_opens_v47_foundation_gate(monkeypatch, tmp_path):
-    # The exact gate that killed re-entry: _run_dispatch_inner stops at
-    # the loop top while a foundation task is 'blocked'. After resume no
-    # blocked task remains, so the gate opens and the driver can proceed
-    # to the reset tasks. (The driver itself is not run here: that would
-    # cost model tokens; the gate is the only thing resume must open.)
-    from src.dispatch import _foundation_blocked_title
-    run_id, pid = _make_failed_run(monkeypatch, tmp_path, shape="b")
-    with db.db() as c:
-        assert _foundation_blocked_title(c, pid, "功能上线") == "技术方案与实现"
-    _resume(run_id)
-    with db.db() as c:
-        assert _foundation_blocked_title(c, pid, "功能上线") is None
 
 
 def test_resume_rejects_running_run(monkeypatch, tmp_path):
@@ -274,7 +268,14 @@ def _make_stopped_run(monkeypatch, tmp_path, used=461045):
     _tmp_db(monkeypatch, tmp_path, total=16000000, used=13259777)
     with db.db() as c:
         run_id, pid, template = create_dispatch(c, INSTR, budget_tokens=500000)
-    assert template == "功能上线"
+    assert template == "自主执行"
+    # The engine creates one task per run; these tests exercise the generic
+    # resume logic on a multi-task project, so build that shape directly.
+    from src import workflow
+    with db.db() as c:
+        c.execute("DELETE FROM tasks WHERE project_id=?", (pid,))
+        workflow.plan(c, pid, INSTR, "功能上线")
+        c.execute("UPDATE dispatch_runs SET template='功能上线' WHERE id=?", (run_id,))
     with db.db() as c:
         c.execute(
             "UPDATE dispatch_runs SET status='stopped_budget', used_tokens=?,"
@@ -486,7 +487,7 @@ def test_create_dispatch_works_on_pre_migration_db(monkeypatch, tmp_path):
     with db.db() as c:
         run_id, pid, template = create_dispatch(
             c, INSTR, budget_tokens=150000, kind="test")
-    assert run_id and pid and template == "功能上线"
+    assert run_id and pid and template == "自主执行"
     with db.db() as c:
         cols = [r[1] for r in c.execute("PRAGMA table_info(projects)")]
     assert "kind" not in cols  # fallback stored nothing; dispatch worked anyway

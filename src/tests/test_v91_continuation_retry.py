@@ -343,112 +343,11 @@ def _fake_run_mode(analyst_text, analyst_completion, reviewer_text):
     }
 
 
-def _run_maf_execute(tmp_path, monkeypatch, run_mode_result, ask_side_effect,
-                     title="需求与验收标准"):
-    """Run the real dispatch.maf_execute with mocked model calls.
-    The gateway stub carries the real deterministic classifier (or a
-    legacy False fallback when it does not exist yet)."""
-    workdir_root = tmp_path / "deploys"
-    workdir = workdir_root / "104" / "task-907"
-    # Stage the real ref/ files the doc cites (production had them in
-    # the workdir; without them check-1 fails the doc for fabricated
-    # evidence paths before the test can observe the merge).
-    (workdir / "ref").mkdir(parents=True, exist_ok=True)
-    for _f in (_FIX / "ref").iterdir():
-        shutil.copy2(_f, workdir / "ref" / _f.name)
-    ask_mock = mock.Mock(side_effect=ask_side_effect)
-    _is_det = getattr(gateway, "is_deterministic_model_error",
-                      lambda e: False)
-    monkeypatch.setattr(dispatch, "db", lambda: _FakeDB(title))
-    monkeypatch.setattr(dispatch, "maf",
-                        SimpleNamespace(run_mode=lambda *a, **k: run_mode_result))
-    monkeypatch.setattr(dispatch, "gateway",
-                        SimpleNamespace(ask=ask_mock,
-                                        is_deterministic_model_error=_is_det))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    try:
-        result = dispatch.maf_execute(
-            104, 907, "任务说明。", "sequential", _AGENTS,
-            "写 T1 需求文档。", manager=None, attempt=2)
-        return result, ask_mock, workdir
-    except Exception as e:  # noqa: BLE001 - the harness returns it
-        return e, ask_mock, workdir
 
 
-def test_step1349_first_curl28_then_success_merges_and_submits(
-        tmp_path, monkeypatch):
-    """Step-1349 shape: analyst truncated at the 32,768 cap, the first
-    continuation call dies with curl 28, the second succeeds -- the
-    merged doc is submitted complete (byte-identical to the
-    sanitized r3 doc), and the continuation call carries
-    timeout_s=600."""
-    full, original, remainder = _load_r3()
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap, "复核意见：通过。")
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        [RuntimeError(_CURL28), (remainder, 500), ("结论：通过。", 300)])
-    assert not isinstance(result, Exception), result
-    assert ask_mock.call_count == 3  # continuation x2 + re-review
-    cont_call = ask_mock.call_args_list[0]
-    assert cont_call.kwargs["max_tokens"] == 32768
-    assert cont_call.kwargs["timeout_s"] == 600
-    assert ask_mock.call_args_list[1].kwargs["timeout_s"] == 600
-    landed = (workdir / "task-907-maf-sequential-analyst-r2.txt").read_text(
-        encoding="utf-8")
-    assert landed == full
-    # v96: 13,216, not 13,213 -- the sanitized fixture is 3 chars
-    # longer (three "8,192" -> "32,768" in TC3-2b).
-    assert len(landed) == len(full) == 13216
 
 
-def test_step1349_overlap_reemit_splice(tmp_path, monkeypatch):
-    """Same fixture, but the continuation re-emits the last 30 chars
-    before the remainder (a real model re-sends the tail): the
-    overlap-aware splice must dedup it, merged == original."""
-    full, original, remainder = _load_r3()
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap, "复核意见：通过。")
-    reemit = original[-30:] + remainder
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        [(reemit, 500), ("结论：通过。", 300)])
-    assert not isinstance(result, Exception), result
-    landed = (workdir / "task-907-maf-sequential-analyst-r2.txt").read_text(
-        encoding="utf-8")
-    assert landed == full
 
 
-def test_continuation_deterministic_error_fails_fast(tmp_path, monkeypatch):
-    """A deterministic continuation failure (budget gone) must NOT
-    spend the second try: exactly 1 ask call, then _TruncatedOutputError
-    with an honest '已重试 0 次'."""
-    full, original, remainder = _load_r3()
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap, "复核意见：通过。")
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        RuntimeError("ONE-OS 预算已用完：已用 20896157 / 总额 37000000"))
-    assert isinstance(result, dispatch._TruncatedOutputError), result
-    assert ask_mock.call_count == 1
-    assert "已重试 0 次" in str(result)
-    assert "续写失败" in str(result)
 
 
-def test_continuation_all_transient_fail_is_clean_failure(
-        tmp_path, monkeypatch):
-    """Both continuation tries die with curl 28: _TruncatedOutputError,
-    exactly 2 calls (the v81 bound is unchanged), and NO truncated doc
-    is submitted -- no analyst file and no continuation file land."""
-    full, original, remainder = _load_r3()
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap, "复核意见：通过。")
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res, RuntimeError(_CURL28))
-    assert isinstance(result, dispatch._TruncatedOutputError), result
-    assert ask_mock.call_count == 2
-    assert "已重试 1 次" in str(result)
-    assert "续写失败" in str(result)
-    assert not (workdir / "task-907-maf-sequential-analyst-r2.txt").exists()
-    assert not list(workdir.glob("*continuation*"))

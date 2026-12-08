@@ -49,44 +49,12 @@ def _complete_delivery(workdir):
 
 # ---- item 2: pre-review disk清单 check ----
 
-def test_delivery_checklist_passes_when_complete(tmp_path):
-    repo_root, workdir, targets = _two_target_dirs(tmp_path)
-    _complete_delivery(workdir)
-    assert dispatch._delivery_checklist(str(workdir), targets, targets, str(repo_root)) == []
 
 
-def test_delivery_checklist_lists_all_missing_items(tmp_path):
-    # Only gateway.py changed; no test file, no pytest log, no DESIGN.md.
-    repo_root, workdir, targets = _two_target_dirs(tmp_path, dispatch_changed=False)
-    changed = ["src/gateway.py"]
-    missing = dispatch._delivery_checklist(str(workdir), targets, changed, str(repo_root))
-    assert "目标文件 src/dispatch.py md5 未变" in missing
-    assert "src/tests/ 无新测试文件" in missing
-    assert "pytest 日志缺失" in missing
-    assert "DESIGN.md 缺失" in missing
-    assert len(missing) == 4
 
 
-def test_delivery_checklist_skips_md5_for_new_file_task(tmp_path):
-    # V58: zero changed + a genuine new implementation file -> the
-    # task is a new-file task; the md5 item is skipped, the rest apply.
-    repo_root, workdir, targets = _two_target_dirs(tmp_path, False, False)
-    _complete_delivery(workdir)
-    _write(workdir / "src/newmod.py", "x = 1\n")
-    missing = dispatch._delivery_checklist(
-        str(workdir), targets, [], str(repo_root), new_files=["src/newmod.py"])
-    assert missing == []
 
 
-def test_delivery_checklist_new_file_task_still_requires_test_log_design(tmp_path):
-    repo_root, workdir, targets = _two_target_dirs(tmp_path, False, False)
-    _write(workdir / "src/newmod.py", "x = 1\n")
-    missing = dispatch._delivery_checklist(
-        str(workdir), targets, [], str(repo_root), new_files=["src/newmod.py"])
-    assert not any("md5 未变" in m for m in missing)
-    assert "src/tests/ 无新测试文件" in missing
-    assert "pytest 日志缺失" in missing
-    assert "DESIGN.md 缺失" in missing
 
 
 # ---- item 3: autonomous-self-improve prompt exemption ----
@@ -98,70 +66,18 @@ _TAG_ONLY_CTX = "用户指令：自主改进任务 v2\n标签：autonomous-self-
 _PATH_ONLY_CTX = "用户指令：修一个驱动缺陷。\n实例：/root/inst-v68\n"
 
 
-def _code_prompt(ctx):
-    return dispatch._build_codex_prompt(
-        "架构主管", "技术方案与实现", ctx, "/tmp/wd",
-        dispatch.CODE_KIND_CODE, ["src/dispatch.py"])
 
 
-def test_autonomous_prompt_allows_instance_and_pytest(tmp_path):
-    p = _code_prompt(_AUTO_CTX)
-    assert "/root/inst-v68" in p
-    assert "运行 pytest" in p
-    assert "autonomous-self-improve" in p
-    assert "不要改工作目录以外的文件" not in p
-    assert "不用自己运行 pytest" not in p
 
 
-def test_ordinary_prompt_keeps_restriction_verbatim(tmp_path):
-    p = _code_prompt(_PLAIN_CTX)
-    assert "你只需写好文件，不用自己运行 pytest" in p
-    assert "不要改工作目录以外的文件" in p
-    assert "autonomous-self-improve" not in p
-    assert "/root/inst-v68" not in p
 
 
-def test_tag_without_path_keeps_restriction(tmp_path):
-    # Fail closed: the tag alone, with no instance path, exempts
-    # nothing. (The tag string itself is in the prompt via the
-    # instruction body; what must be absent is the exemption tail.)
-    p = _code_prompt(_TAG_ONLY_CTX)
-    assert "不要改工作目录以外的文件" in p
-    assert "本次任务是自主改进任务" not in p
-    assert "还允许修改隔离实例目录" not in p
 
 
-def test_path_without_tag_keeps_restriction(tmp_path):
-    # Fail closed: an instance path without the tag exempts nothing.
-    p = _code_prompt(_PATH_ONLY_CTX)
-    assert "不要改工作目录以外的文件" in p
-    assert "本次任务是自主改进任务" not in p
-    assert "还允许修改隔离实例目录" not in p
 
 
-def test_autonomous_prompt_non_code_branch(tmp_path):
-    p = dispatch._build_codex_prompt(
-        "前端主管", "做一个页面", _AUTO_CTX, "/tmp/wd",
-        dispatch.CODE_KIND_SITE, [])
-    assert "/root/inst-v68" in p
-    assert "运行 pytest" in p
-    assert "不要改工作目录以外的文件" not in p
-    p2 = dispatch._build_codex_prompt(
-        "前端主管", "做一个页面", _PLAIN_CTX, "/tmp/wd",
-        dispatch.CODE_KIND_SITE, [])
-    assert "不要改工作目录以外的文件" in p2
 
 
-def test_assemble_applies_exemption(tmp_path):
-    # The real assembly path (_assemble_codex_prompt) must carry the
-    # exemption too — the tag survives the T1-section strip.
-    prompt, _bd = dispatch._assemble_codex_prompt(
-        "架构主管", "技术方案与实现", _AUTO_CTX, str(tmp_path),
-        dispatch.CODE_KIND_CODE, ["src/dispatch.py"],
-        prompt_token_budget=None)
-    assert "/root/inst-v68" in prompt
-    assert "运行 pytest" in prompt
-    assert "不要改工作目录以外的文件" not in prompt
 
 
 # ---- item 4: calls.jsonl ledger write path ----
@@ -347,39 +263,12 @@ def test_byte_guard_refuses_before_reserve(tmp_path, monkeypatch):
 
 # ---- item 5: transcript confirmation intercept ----
 
-def test_transcript_confirmation_detects_real_sentences():
-    from src import dispatch
-    # run 76 r3 (the exact sentence that ended the round asking).
-    assert dispatch._transcript_has_confirmation(
-        "已完成测试。如果你希望，我下一步将直接继续执行。") == "如果你希望"
-    # run 77 T2 r1 (zero-change round ending in a request).
-    assert dispatch._transcript_has_confirmation(
-        "如果你确认，我现在就开始改文件并提交完整交付物。") == "如果你确认"
 
 
-def test_transcript_confirmation_all_phrases():
-    from src import dispatch
-    for phrase in dispatch._TRANSCRIPT_CONFIRMATION_PHRASES:
-        assert dispatch._transcript_has_confirmation("xxx%syyy" % phrase) == phrase
 
 
-def test_transcript_confirmation_negative():
-    from src import dispatch
-    assert dispatch._transcript_has_confirmation(
-        "已完成全部改动，测试 4 passed，交付文件见工作目录。") == ""
-    assert dispatch._transcript_has_confirmation("") == ""
-    assert dispatch._transcript_has_confirmation(None) == ""
 
 
-def test_transcript_confirmation_error_carries_used():
-    from src import dispatch
-    e = dispatch._TranscriptConfirmationError("以请示句收尾", 12345)
-    assert isinstance(e, dispatch._CodexPostCheckError)
-    assert e.used == 12345
-    # A confirmation failure is retryable (unlike E2BIG): the next
-    # attempt gets the reason as feedback and runs again, so the error
-    # must NOT carry the dispatch loop's non-retryable flag.
-    assert getattr(e, "non_retryable", False) is False
 
 
 # ---- item 6: T1 excerpt completeness verification ----
@@ -387,44 +276,7 @@ def test_transcript_confirmation_error_carries_used():
 _T1_BODY = "需求一：取消必须立刻停止所有。需求二：不得再花 token。"
 
 
-def test_t1_coverage_full_pointer_missing():
-    from src import dispatch
-    assert dispatch._t1_prompt_coverage("xxx" + _T1_BODY + "yyy", _T1_BODY, "t1-doc.md") == "full"
-    assert dispatch._t1_prompt_coverage("全文见工作目录 t1-doc.md", _T1_BODY, "t1-doc.md") == "pointer"
-    assert dispatch._t1_prompt_coverage("只有指令，没有 T1", _T1_BODY, "t1-doc.md") == "missing"
-    assert dispatch._t1_prompt_coverage("只有指令，没有 T1", _T1_BODY, None) == "missing"
-    # Empty body is vacuously full (nothing to carry).
-    assert dispatch._t1_prompt_coverage("prompt", "", "t1-doc.md") == "full"
-    assert dispatch._t1_prompt_coverage("prompt", None, None) == "full"
 
 
-def test_assemble_t1_coverage_across_budgets(tmp_path):
-    # With t1_doc_file given, every budget tier lands full or pointer —
-    # never missing, never a silent drop.
-    from src import dispatch
-    for budget in (None, 500000, 100000, 30000, 0):
-        _prompt, bd = dispatch._assemble_codex_prompt(
-            "架构主管", "技术方案与实现", "任务：统一取消。", str(tmp_path),
-            dispatch.CODE_KIND_CODE, ["src/dispatch.py"],
-            strategy_text=_T1_BODY, strategy_label="最新稿件",
-            prompt_token_budget=budget, t1_doc_file="t1-doc.md")
-        assert bd["t1_coverage"] in ("full", "pointer"), budget
-    # No budget limit at all: the full body is in the prompt.
-    _prompt, bd = dispatch._assemble_codex_prompt(
-        "架构主管", "技术方案与实现", "任务：统一取消。", str(tmp_path),
-        dispatch.CODE_KIND_CODE, ["src/dispatch.py"],
-        strategy_text=_T1_BODY, strategy_label="最新稿件",
-        prompt_token_budget=None, t1_doc_file="t1-doc.md")
-    assert bd["t1_coverage"] == "full"
 
 
-def test_assemble_t1_coverage_missing_raises(tmp_path):
-    # Degenerate case: tiny budget + no t1_doc_file -> the T1 body
-    # would silently drop; the assembler refuses loudly instead.
-    from src import dispatch
-    with pytest.raises(RuntimeError, match="T1 摘录缺失"):
-        dispatch._assemble_codex_prompt(
-            "架构主管", "技术方案与实现", "任务：统一取消。", str(tmp_path),
-            dispatch.CODE_KIND_CODE, ["src/dispatch.py"],
-            strategy_text=_T1_BODY, strategy_label="最新稿件",
-            prompt_token_budget=0, t1_doc_file=None)

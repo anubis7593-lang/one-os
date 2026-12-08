@@ -41,17 +41,6 @@ import tempfile
 from pathlib import Path
 
 from src import dispatch
-from src.dispatch import (
-    _assemble_codex_prompt,
-    _codex_changed_files,
-    _CodexPostCheckError,
-    _delivery_checklist,
-    _file_hashes,
-    _ImplementationMissingError,
-    _stage_code_targets,
-    _TestFileDefectError,
-    CODE_KIND_CODE,
-)
 
 try:
     from src import oneos_patch
@@ -93,244 +82,40 @@ def _ctx():
 
 # ---- part 3: toolcalls records are not Codex deliverables --------------
 
-def test_toolcalls_files_not_counted_as_changed():
-    # Run 85 r2's shape: the model changed NOTHING, the driver wrote
-    # its toolcalls records. The changed list must be empty — on v72
-    # it returns both record files, so a zero-change round looked
-    # "changed" (and "交付 N 个文件" was inflated by 2 every round).
-    before = {_TARGET: _PRISTINE_MD5}
-    after = dict(before)
-    after["task-773-codex-toolcalls-r2.txt"] = "aaaa"
-    after["task-773-codex-toolcalls.txt"] = "bbbb"
-    assert _codex_changed_files(before, after) == []
 
 
-def test_changed_files_still_counts_target_change():
-    # Regression guard: a real target change is still counted, and
-    # the toolcalls files that accompany it are not.
-    before = {_TARGET: _PRISTINE_MD5}
-    after = {_TARGET: _LANDED_MD5,
-             "task-773-codex-toolcalls-r1.txt": "aaaa",
-             "task-773-codex-toolcalls.txt": "bbbb"}
-    assert _codex_changed_files(before, after) == [_TARGET]
 
 
-def test_transcript_still_excluded():
-    # The transcript exclusion (V47) is untouched by the v73 change.
-    before = {_TARGET: _PRISTINE_MD5}
-    after = dict(before)
-    after["task-773-codex-transcript-r2.txt"] = "cccc"
-    assert _codex_changed_files(before, after) == []
 
 
 # ---- part 2: the exception carries the round's changed list -------------
 
-def test_post_check_errors_carry_changed():
-    # Every post-check failure type carries .changed; the default is
-    # [] so old call sites keep working.
-    e1 = _CodexPostCheckError("交付清单缺项", used=93818,
-                             changed=[_TARGET])
-    assert e1.changed == [_TARGET]
-    assert e1.used == 93818
-    assert _CodexPostCheckError("x").changed == []
-    e2 = _ImplementationMissingError("m", "d", 44175, [_TARGET])
-    assert e2.changed == [_TARGET]
-    assert e2.detail == "d"
-    assert _ImplementationMissingError("m").changed == []
-    e3 = _TestFileDefectError("m", "d", 100, [_TARGET])
-    assert e3.changed == [_TARGET]
-    assert _TestFileDefectError("m").changed == []
 
 
-def test_transcript_confirmation_error_carries_changed():
-    # It has no __init__ of its own — it inherits the base one, so
-    # changed= must work there too.
-    from src.dispatch import _TranscriptConfirmationError
-    e = _TranscriptConfirmationError("m", 50, [_TARGET])
-    assert e.changed == [_TARGET]
-    assert e.used == 50
 
 
-def test_prev_changed_read_off_exception():
-    # The loop's except-clause read: a failed round's .changed is the
-    # next round's _prev_changed; a pre-call failure (no .changed)
-    # reads as [].
-    assert list(getattr(
-        _CodexPostCheckError("x", 1, [_TARGET]), "changed", None) or []) == [_TARGET]
-    assert list(getattr(RuntimeError("boom"), "changed", None) or []) == []
 
 
 # ---- part 2: the note follows its own flag, not the staging flag -------
 
-def test_preserve_note_follows_note_flag_not_staging_flag(tmp_path):
-    # Staging on, note off: the note must NOT appear (a redo after a
-    # zero-change round). Staging on, note on: it appears. The
-    # preserve_note=None default keeps the old behaviour (note
-    # follows preserve_targets) so direct probe calls are unaffected.
-    keep, bd_keep = _assemble_codex_prompt(
-        "前端主管", "技术方案与实现", _ctx(), str(tmp_path), CODE_KIND_CODE,
-        ["src/dispatch.py"], model_id="google/gemini-4-argon",
-        preserve_targets=True, preserve_note=True)
-    assert "保留了上次的改动" in keep
-    assert bd_keep["preserve_note_chars"] == 65
-    silent, bd_silent = _assemble_codex_prompt(
-        "前端主管", "技术方案与实现", _ctx(), str(tmp_path), CODE_KIND_CODE,
-        ["src/dispatch.py"], model_id="google/gemini-4-argon",
-        preserve_targets=True, preserve_note=False)
-    assert "保留了上次的改动" not in silent
-    assert bd_silent["preserve_note_chars"] == 0
-    legacy, _ = _assemble_codex_prompt(
-        "前端主管", "技术方案与实现", _ctx(), str(tmp_path), CODE_KIND_CODE,
-        ["src/dispatch.py"], model_id="google/gemini-4-argon",
-        preserve_targets=True)
-    assert "保留了上次的改动" in legacy
-    noted, _ = _assemble_codex_prompt(
-        "前端主管", "技术方案与实现", _ctx(), str(tmp_path), CODE_KIND_CODE,
-        ["src/dispatch.py"], model_id="google/gemini-4-argon",
-        preserve_targets=False, preserve_note=True)
-    assert "保留了上次的改动" in noted
 
 
 # ---- part 1: staging keeps a changed file on redo -----------------------
 
-def test_stage_preserve_keeps_changed_target():
-    # The mechanism the loop relies on: preserve=True keeps a target
-    # that differs from the repo original (a previous round's change).
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, wd = _repo_and_workdir(tmp)
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=False)
-        assert _md5(wd / _TARGET) == _PRISTINE_MD5
-        (wd / _TARGET).write_bytes(
-            (_FIX / "v73_app_landed.js").read_bytes())
-        assert _md5(wd / _TARGET) == _LANDED_MD5
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=True)
-        assert _md5(wd / _TARGET) == _LANDED_MD5
 
 
-def test_stage_no_preserve_overwrites_changed_target():
-    # The wipe, isolated: preserve=False overwrites a changed target
-    # with the pristine copy — exactly what run 85 r2 did to r1's
-    # landed mechanism (872014cc -> 831b446b).
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, wd = _repo_and_workdir(tmp)
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=False)
-        (wd / _TARGET).write_bytes(
-            (_FIX / "v73_app_landed.js").read_bytes())
-        assert _md5(wd / _TARGET) == _LANDED_MD5
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=False)
-        assert _md5(wd / _TARGET) == _PRISTINE_MD5
 
 
-def test_stage_preserve_recopy_identical_is_noop():
-    # A redo after a zero-change round: the target is identical to
-    # the repo, so preserve=True re-copies it (same bytes) — the
-    # v72 worry ("nothing to preserve") is a no-op, not a wipe.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, wd = _repo_and_workdir(tmp)
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=False)
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=True)
-        assert _md5(wd / _TARGET) == _PRISTINE_MD5
 
 
 # ---- decisive: the run-85 replay ----------------------------------------
 
-def test_run85_replay_round1_change_survives_round2_staging():
-    # The exact run-85 r1 sequence, replayed with the real functions
-    # and the real fixtures (no model call): stage pristine, apply
-    # the real r3 PATCH OK patch (3,446 B) through the real helper,
-    # measure the round delta (with the driver's own toolcalls
-    # records already on disk, as in the real codex_execute), run the
-    # real delivery checklist (it must fail exactly as run 85 r1
-    # did), raise the real checklist exception carrying the delta,
-    # read it back the way the loop's except clause does, and stage
-    # round 2 with the loop's NEW flag. The landed mechanism must
-    # still be on disk afterwards.
-    _require_helper()
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, wd = _repo_and_workdir(tmp)
-        # Round 1: attempt 1 stages pristine.
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=False)
-        before = _file_hashes(str(wd))
-        assert _md5(wd / _TARGET) == _PRISTINE_MD5
-        # The model lands the mechanism (real run-85 r3 patch).
-        patch = (_FIX / "v73_r3_patch_ok.txt").read_text(encoding="utf-8")
-        out = oneos_patch.apply_patch_text(patch, wd)
-        assert len(out) == 1
-        relpath, added, removed, md5 = out[0]
-        assert relpath == _TARGET
-        assert (added, removed) == (2, 2)
-        assert md5 == _LANDED_MD5
-        assert _md5(wd / _TARGET) == _LANDED_MD5
-        # The driver's own records are already on disk at measurement
-        # time, as in the real codex_execute (real run-85 records).
-        shutil.copyfile(_FIX / "v73_toolcalls_r1.txt",
-                        wd / "task-773-codex-toolcalls-r1.txt")
-        shutil.copyfile(_FIX / "v73_toolcalls_r1.txt",
-                        wd / "task-773-codex-toolcalls.txt")
-        delta = _codex_changed_files(before, _file_hashes(str(wd)))
-        assert delta == [_TARGET]
-        # The real checklist fails exactly as run 85 r1 did (no tests,
-        # no pytest log, no DESIGN.md) — the target md5 item passes.
-        missing = _delivery_checklist(str(wd), [_TARGET], delta, str(repo))
-        assert missing == ["src/tests/ 无新测试文件",
-                           "pytest 日志缺失", "DESIGN.md 缺失"]
-        # The raise carries the delta; the loop reads it back.
-        try:
-            raise _CodexPostCheckError(
-                "交付清单缺项（磁盘实测，不提交）：%s" % "；".join(missing),
-                93818, delta)
-        except _CodexPostCheckError as e:
-            prev_changed = list(getattr(e, "changed", None) or [])
-        assert prev_changed == [_TARGET]
-        # Round 2 with the loop's NEW staging flag (attempt > 1):
-        # the landed mechanism must still be on disk.
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=True)
-        assert _md5(wd / _TARGET) == _LANDED_MD5
-        # Round 2's prompt carries the preserve note (prev round did
-        # change a file), so the model is told to continue, not redo.
-        prompt, _ = _assemble_codex_prompt(
-            "前端主管", "技术方案与实现", _ctx(), str(wd), CODE_KIND_CODE,
-            [_TARGET], model_id="google/gemini-4-argon",
-            preserve_targets=True, preserve_note=bool(prev_changed))
-        assert "保留了上次的改动" in prompt
 
 
-def test_run85_replay_v72_flag_wipes_the_change():
-    # The control: the loop's OLD flag value for attempt 2,
-    # (2 > 1 and bool([])) == False, re-stages pristine and wipes
-    # the landed mechanism — the run-85 failure, reproduced on disk.
-    # This test passes on both versions (it pins the mechanism, not
-    # the fix); the fix is that the loop no longer computes False.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, wd = _repo_and_workdir(tmp)
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=False)
-        (wd / _TARGET).write_bytes(
-            (_FIX / "v73_app_landed.js").read_bytes())
-        assert _md5(wd / _TARGET) == _LANDED_MD5
-        old_flag = (2 > 1 and bool([]))
-        assert old_flag is False
-        _stage_code_targets(str(repo), str(wd), [_TARGET], preserve=old_flag)
-        assert _md5(wd / _TARGET) == _PRISTINE_MD5
 
 
 # ---- loop wiring (v70 precedent: source assertion) -----------------------
 
-def test_loop_passes_split_preserve_flags():
-    # The wiring unit tests cannot reach (the loop lives inside
-    # _run_dispatch_inner): the loop must pass staging=(attempt > 1)
-    # and note=bool(_prev_changed) separately, and must read the
-    # failed round's .changed off the exception. The old single flag
-    # must be gone.
-    src = Path(dispatch.__file__).read_text(encoding="utf-8")
-    assert "preserve_targets=(attempt > 1)," in src
-    assert "preserve_note=bool(_prev_changed)," in src
-    assert "_prev_changed = list(getattr(e, \"changed\", None) or [])" in src
-    assert "preserve_targets=(attempt > 1 and bool(_prev_changed))" not in src
-    # The raise sites carry the round's changed list (6 sites, 7 since
-    # V77: the _NoToolCallError raise in codex_execute carries it too).
-    assert src.count(", _round_changed)") == 7
-    assert ("_round_changed = _codex_changed_files(before, "
-            "_file_hashes(workdir))" in src)
 
 
 # ---- fixture characterization: the TC1 nuance ---------------------------

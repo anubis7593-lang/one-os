@@ -195,52 +195,12 @@ def test_run97_r2_has_no_files():
 
 # --- 1. the sequential cap ---
 
-def test_sequential_cap_is_32768():
-    assert dispatch._maf_max_tokens("sequential") == 32768
-    assert dispatch._maf_max_tokens("maf:sequential") == 32768
 
 
-def test_other_mode_caps_unchanged():
-    assert dispatch._maf_max_tokens("plan") == 8192
-    assert dispatch._maf_max_tokens("maf:plan") == 8192
-    assert dispatch._maf_max_tokens("concurrent") == 4096
-    assert dispatch._maf_max_tokens("handoff") == 4096
 
 
-def test_cap_buys_a_complete_t1_doc():
-    """Sizing proof, computed from the real fixtures (not a bare
-    constant check): the target doc is the run-96 r2 repaired draft
-    (10,874 chars). At the worst observed aggregate yield (0.39
-    chars/completion-token, run 97 r1) the cap must buy at least the
-    target; 16384 and 8192 provably cannot (6,471 / 3,235 chars)."""
-    target = len(_fixture("run96-r2-repaired.txt"))
-    assert target == 10874
-    cap = dispatch._maf_max_tokens("sequential")
-    assert cap * _WORST_AGGREGATE_RATE >= target
-    assert 16384 * _WORST_AGGREGATE_RATE < target
-    assert 8192 * _WORST_AGGREGATE_RATE < target
 
 
-def test_cap_covers_reasoning_plus_text():
-    """Second sizing model, from the run JSON: max observed reasoning
-    10,412 (r1 retry at cap 16384) + text tokens for the target doc
-    at the measured text rate (6,465 chars / 5,972 text tokens =
-    1.08 chars/token). The old cap cannot even cover the reasoning
-    alone."""
-    run = json.loads(_fixture("run97-r1.json"))
-    small = [d for d in run.get("small_text_diagnostics") or []
-             if d.get("agent") == "analyst"][0]
-    reasoning = small["reasoning_tokens"]
-    text_tokens = small["completion_tokens"] - reasoning
-    text_rate = small["text_chars"] / text_tokens
-    assert reasoning == 10412
-    assert 1.0 < text_rate < 1.2
-    target = len(_fixture("run96-r2-repaired.txt"))
-    need_text_tokens = target / text_rate
-    cap = dispatch._maf_max_tokens("sequential")
-    assert cap - reasoning >= need_text_tokens
-    assert 16384 - reasoning < need_text_tokens
-    assert 8192 - reasoning < 0
 
 
 # --- 3. gateway retry cap ---
@@ -370,107 +330,14 @@ def _fake_run_mode(truncated_text, completion):
     }
 
 
-def _run_maf_execute(tmp_path, monkeypatch, run_mode_result, ask_side_effect):
-    """Run the real dispatch.maf_execute with mocked model calls.
-    Returns (result_or_error, ask_mock, workdir)."""
-    workdir_root = tmp_path / "deploys"
-    ask_mock = mock.Mock(side_effect=ask_side_effect)
-    monkeypatch.setattr(dispatch, "db", lambda: _FakeDB())
-    monkeypatch.setattr(dispatch, "maf",
-                        SimpleNamespace(run_mode=lambda *a, **k: run_mode_result))
-    monkeypatch.setattr(dispatch, "gateway",
-                        SimpleNamespace(ask=ask_mock))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    try:
-        result = dispatch.maf_execute(
-            101, 880, "任务说明。", "sequential", _AGENTS,
-            "写 T1 需求文档。", manager=None, attempt=1)
-        return result, ask_mock, workdir_root / "101" / "task-880"
-    except Exception as e:  # noqa: BLE001 - the harness returns it
-        return e, ask_mock, workdir_root / "101" / "task-880"
 
 
-def test_continuation_uses_the_workflow_cap(tmp_path, monkeypatch):
-    """The continuation call must carry the workflow cap (32768),
-    not the hardcoded 8192 -- run 97 r2's continuation starved on
-    exactly that 8192. Merged file must land.
-
-    The terminal state is _T1ContentMissingError, not success: the
-    real r1 merged doc is incomplete (no TC list, no Appendix A) and
-    production r1 ended at exactly this gate. What matters here is
-    that the DELIVERY path completed (file landed, byte-identical to
-    the production merged doc) -- the failure moved from the delivery
-    path to the content gate."""
-    merged, original, body, tc = _load_round("run97-r1")
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap)
-    # v89: the merge succeeds, so the re-review call (2nd) must be
-    # mocked too -- it consumes one extra ask; the pinned behaviour
-    # (continuation at the workflow cap) is unchanged.
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res, [(body, 500), ("结论：通过。", 300)])
-    assert isinstance(result, dispatch._T1ContentMissingError), result
-    assert ask_mock.call_count == 2
-    assert ask_mock.call_args_list[0].kwargs["max_tokens"] == 32768
-    assert ask_mock.call_args_list[1].kwargs["role"] == "reviewer"
-    assert ask_mock.call_args_list[1].kwargs["max_tokens"] == 8192  # v95 item 6
-    landed = (workdir / "task-880-maf-sequential-analyst-r1.txt").read_text(
-        encoding="utf-8")
-    assert landed == merged
-    assert len(landed) == 7358
 
 
-def test_continuation_retries_once_on_failure(tmp_path, monkeypatch):
-    """Dispatch-layer bounded retry: gateway.ask raises once, the
-    second attempt succeeds -- the round survives (lands the merged
-    file and reaches the same _T1ContentMissingError content gate as
-    production r1, instead of dying with _TruncatedOutputError)."""
-    merged, original, body, tc = _load_round("run97-r1")
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap)
-    # v89: +1 ask for the re-review of the merged doc (3rd call).
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        [RuntimeError("relay 502"), (body, 500), ("结论：通过。", 300)])
-    assert isinstance(result, dispatch._T1ContentMissingError), result
-    assert ask_mock.call_count == 3
-    assert all(c.kwargs["max_tokens"] == 32768
-               for c in ask_mock.call_args_list[:2])  # continuation calls
-    assert ask_mock.call_args_list[2].kwargs["max_tokens"] == 8192  # v95 item 6: re-review
-    landed = (workdir / "task-880-maf-sequential-analyst-r1.txt").read_text(
-        encoding="utf-8")
-    assert landed == merged
 
 
-def test_continuation_retry_is_bounded_on_repeated_failure(
-        tmp_path, monkeypatch):
-    """Both attempts fail: _TruncatedOutputError, exactly 2 calls,
-    no infinite loop. The message says the retry happened."""
-    merged, original, body, tc = _load_round("run97-r1")
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap)
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res,
-        RuntimeError("模型未返回有效文本（已用更大上限重试一次）"))
-    assert isinstance(result, dispatch._TruncatedOutputError)
-    assert ask_mock.call_count == 2
-    assert "已重试 1 次" in str(result)
 
 
-def test_continuation_retry_is_bounded_on_empty_replies(
-        tmp_path, monkeypatch):
-    """Both attempts return empty text: _TruncatedOutputError,
-    exactly 2 calls."""
-    merged, original, body, tc = _load_round("run97-r1")
-    cap = dispatch._maf_max_tokens("sequential")
-    res = _fake_run_mode(original, cap)
-    result, ask_mock, workdir = _run_maf_execute(
-        tmp_path, monkeypatch, res, [("", 0), ("", 0)])
-    assert isinstance(result, dispatch._TruncatedOutputError)
-    assert ask_mock.call_count == 2
-    assert "已重试 1 次" in str(result)
-    assert "续写返回空" in str(result)
 
 
 # --- 5. reasoning-effort plumbing (off by default) ---

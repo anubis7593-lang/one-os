@@ -204,23 +204,6 @@ def test_merged_e05_ast_guard_bans_getattr_family():
     _ast_guard("import os\nassert os.path.join('a', 'b') == 'a/b'\n")
 
 
-def test_merged_selfrepair_and_item5_features_present():
-    assert _platform_snapshot is not None, "evolution.platform_snapshot missing"
-    assert getattr(evolution, "detect_orphaned_tasks", None) is not None
-    assert _check_locks is not None, "evolution.check_repair_locks missing"
-    assert _run_gate is not None, "evolution.run_regression_gate missing"
-    # Item-5 follow-up helpers (strike key de-versioned, N4 gate).
-    assert getattr(evolution, "dispatch_failure_title", None) is not None
-    assert getattr(evolution, "check_dispatch_allowed", None) is not None
-    assert getattr(evolution, "dispatch_stopped_reason", None) is not None
-    assert getattr(evolution, "_strike_count", None) is not None
-    # Dispatch carries BOTH branches: snapshot injection (self-repair)
-    # and the N4 anti-loop gate (item-5 follow-up).
-    assert getattr(dispatch, "_codex_platform_snapshot", None) is not None
-    assert "check_dispatch_allowed" in _real_dispatch_text()
-    assert "_codex_platform_snapshot" in _real_dispatch_text()
-    assert _modules is not None, "evolution.PLATFORM_MODULES missing"
-    assert list(_modules) == _EXPECTED_MODULES
 
 
 # --- SEE: snapshot covers ALL modules -------------------------------------

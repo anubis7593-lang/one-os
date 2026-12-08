@@ -122,224 +122,54 @@ def test_fixtures_are_real_production_files():
 
 # --- 1. (a) real run-99 r2 doc: exactly one fabricated path ---
 
-def test_real_r2_doc_has_exactly_one_fabricated_path(tmp_path):
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    doc = _fixture("run99-r2-analyst.txt")
-    ok, fabricated = dispatch._t1_citation_check(doc, ref)
-    assert ok is False
-    assert fabricated == ["ref/platform-snapshot.txt/json"]
 
 
-def test_abbrev_hint_names_both_real_files(tmp_path):
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    lines = dispatch._t1_fabricated_lines(
-        ["ref/platform-snapshot.txt/json"], ref)
-    assert "疑似" in lines
-    assert "分开引用" in lines
-    assert "ref/platform-snapshot.txt" in lines
-    assert "ref/platform-snapshot.json" in lines
-    # One path per line (v82 discipline): no line carries two ref/
-    # paths, and the two real files are never joined with 、.
-    for ln in lines.splitlines():
-        assert ln.count("ref/") <= 1, ln
-    assert "、ref/" not in lines
-    assert "ref/platform-snapshot.txt、" not in lines
 
 
-def test_abbrev_hint_dot_json_form(tmp_path):
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    lines = dispatch._t1_fabricated_lines(
-        ["ref/platform-snapshot.txt/.json"], ref)
-    assert "疑似" in lines
-    assert "ref/platform-snapshot.txt" in lines
-    assert "ref/platform-snapshot.json" in lines
 
 
-def test_abbrev_hint_two_named_files_form(tmp_path):
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    lines = dispatch._t1_fabricated_lines(
-        ["ref/RUN96-T1-R2-ANALYST.txt/RUN96-T1-R3-ANALYST.txt"], ref)
-    assert "疑似" in lines
-    assert "ref/RUN96-T1-R2-ANALYST.txt" in lines
-    assert "ref/RUN96-T1-R3-ANALYST.txt" in lines
 
 
-def test_no_hint_for_plain_missing_file(tmp_path):
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    lines = dispatch._t1_fabricated_lines(["ref/NO-SUCH-FILE.txt"], ref)
-    assert "疑似" not in lines
-    assert ("  - 引用 ref/NO-SUCH-FILE.txt；提取路径 NO-SUCH-FILE.txt；"
-            "不存在" in lines)
 
 
-def test_no_hint_for_real_nested_path_missing(tmp_path):
-    # A genuinely nested path that does not exist is NOT an
-    # abbreviation: its first segment has no file extension, so no
-    # sibling files can be resolved. The gate still refuses it, but
-    # without a misleading hint.
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    lines = dispatch._t1_fabricated_lines(["ref/sub/dir/file.txt"], ref)
-    assert "疑似" not in lines
 
 
-def test_no_hint_when_sibling_absent(tmp_path):
-    # platform-snapshot.txt exists but platform-snapshot.yaml does
-    # not: the abbreviation cannot be resolved to two real files.
-    ref = _make_ref_tree(tmp_path / "ref", _RUN99_REF_FILES)
-    lines = dispatch._t1_fabricated_lines(
-        ["ref/platform-snapshot.txt/yaml"], ref)
-    assert "疑似" not in lines
 
 
-def test_fabricated_lines_without_root_keeps_v82_behavior():
-    lines = dispatch._t1_fabricated_lines(
-        ["ref/platform-snapshot.txt/json"])
-    assert lines == ("  - 引用 ref/platform-snapshot.txt/json；"
-                     "提取路径 platform-snapshot.txt/json；不存在")
-    assert "疑似" not in lines
 
 
-def test_fabricated_lines_empty():
-    assert dispatch._t1_fabricated_lines([]) == ""
-    assert dispatch._t1_fabricated_lines(None) == ""
-    assert dispatch._t1_fabricated_lines([], None) == ""
 
 
 # --- 2. (a) iron rule: / stays a path separator, regex untouched ---
 
-def test_slash_is_not_a_stop_char():
-    # A real nested path still extracts as ONE path: / was not added
-    # to the _REF_PATH_RE stop set (adding it would break every real
-    # nested ref/ path and widen the gate).
-    assert dispatch._t1_ref_citations(
-        "来源：ref/sub/dir/file.txt 完") == ["sub/dir/file.txt"]
-    # The run-99 abbreviation still extracts as the single glued
-    # string it is -- the regex does not split it, the diagnosis
-    # explains it.
-    assert dispatch._t1_ref_citations(
-        "说明：ref/platform-snapshot.txt/json 记的行数为 7,920") == [
-        "platform-snapshot.txt/json"]
 
 
 # --- 3. (b) 0-token timeout classifier ---
 
-def test_zero_token_timeout_classifier():
-    assert dispatch._is_zero_token_timeout_error(_timeout_error()) is True
-    assert dispatch._MAF_TIMEOUT_RETRIES == 2
 
 
-def test_classifier_rejects_non_retryable():
-    e = _timeout_error()
-    e.non_retryable = True
-    assert dispatch._is_zero_token_timeout_error(e) is False
 
 
-def test_classifier_rejects_settled_tokens():
-    e = _timeout_error()
-    e.used = 81256
-    assert dispatch._is_zero_token_timeout_error(e) is False
 
 
-def test_classifier_rejects_token_cap():
-    # A workflow-cap failure settles its meter total (run 71): it is
-    # a limit hit, not a transient timeout -- never retried for free.
-    e = dispatch.maf.MafError(
-        "MAF 编排失败；token_cap；工作流 Token 已达上限"
-        "（累计 83807 / 上限 60000）")
-    assert dispatch._token_cap_settled_tokens(e) == 83807
-    assert dispatch._is_zero_token_timeout_error(e) is False
 
 
-def test_classifier_rejects_other_errors():
-    assert dispatch._is_zero_token_timeout_error(
-        dispatch.maf.MafError("MAF 编排失败；未配置")) is False
-    assert dispatch._is_zero_token_timeout_error(
-        ValueError("boom")) is False
-    assert dispatch._is_zero_token_timeout_error(None) is False
 
 
 # --- 4. (b) retry wrapper: bounded, non-counting, then gives up ---
 
-def _stub_maker(monkeypatch, script):
-    """Replace dispatch.maf_execute with a stub driven by `script`:
-    a list of MafError to raise / ("ok", evidence, used, detail)
-    tuples to return, in order. Returns the call counter."""
-    calls = {"n": 0}
-
-    def _stub(*a, **k):
-        calls["n"] += 1
-        step = script[calls["n"] - 1]
-        if isinstance(step, Exception):
-            raise step
-        return step[1], step[2], step[3]
-
-    monkeypatch.setattr(dispatch, "maf_execute", _stub)
-    return calls
 
 
-def test_timeout_retry_succeeds_after_two_timeouts(monkeypatch):
-    calls = _stub_maker(monkeypatch, [
-        _timeout_error(), _timeout_error(),
-        ("ok", "evidence", 100, "done"),
-    ])
-    evidence, used, detail = dispatch._maf_execute_with_timeout_retry(
-        103, 898, "ctx", "sequential", [], "prompt")
-    assert (evidence, used) == ("evidence", 100)
-    assert calls["n"] == 3
-    assert "不计振" in detail
 
 
-def test_timeout_retry_exhausts_after_bound(monkeypatch):
-    calls = _stub_maker(monkeypatch, [
-        _timeout_error(), _timeout_error(), _timeout_error(),
-        ("ok", "evidence", 100, "done"),
-    ])
-    with pytest.raises(dispatch.maf.MafError) as ei:
-        dispatch._maf_execute_with_timeout_retry(
-            103, 898, "ctx", "sequential", [], "prompt")
-    # 1 original call + exactly 2 non-counting retries, then the
-    # failure is re-raised (the attempt is consumed by the caller).
-    assert calls["n"] == 3
-    assert "不计振" in str(ei.value)
 
 
-def test_timeout_retry_no_retry_for_content_error(monkeypatch):
-    calls = _stub_maker(monkeypatch, [
-        dispatch._T1ContentMissingError("T1 文档承诺内容缺失", 0),
-        ("ok", "evidence", 100, "done"),
-    ])
-    with pytest.raises(dispatch._T1ContentMissingError):
-        dispatch._maf_execute_with_timeout_retry(
-            103, 898, "ctx", "sequential", [], "prompt")
-    assert calls["n"] == 1
 
 
-def test_timeout_retry_no_retry_for_non_retryable(monkeypatch):
-    e = _timeout_error()
-    e.non_retryable = True
-    calls = _stub_maker(monkeypatch, [e, ("ok", "evidence", 100, "done")])
-    with pytest.raises(dispatch.maf.MafError):
-        dispatch._maf_execute_with_timeout_retry(
-            103, 898, "ctx", "sequential", [], "prompt")
-    assert calls["n"] == 1
 
 
-def test_timeout_retry_success_first_try(monkeypatch):
-    calls = _stub_maker(monkeypatch, [("ok", "evidence", 100, "done")])
-    evidence, used, detail = dispatch._maf_execute_with_timeout_retry(
-        103, 898, "ctx", "sequential", [], "prompt")
-    assert (evidence, used, detail) == ("evidence", 100, "done")
-    assert calls["n"] == 1
 
 
-def test_maf_branch_calls_timeout_retry_wrapper():
-    """Wiring guard: the execute loop's maf: branch must call the
-    wrapper, not bare maf_execute -- otherwise the retry never runs
-    in production (run 99's timeouts would burn strikes again)."""
-    import inspect
-    src = inspect.getsource(dispatch._run_dispatch_inner)
-    assert "_maf_execute_with_timeout_retry(" in src
-    assert "evidence, used, detail = maf_execute(" not in src
 
 
 # --- 5. end to end: maf_execute raises the hinted error ---
@@ -385,23 +215,6 @@ def _fake_run_mode(text):
     }
 
 
-def _run_maf_execute(monkeypatch, workdir_root, text, prompt):
-    res = _fake_run_mode(text)
-    ask_mock = mock.Mock(side_effect=[])
-    monkeypatch.setattr(dispatch, "db", lambda: _FakeDB())
-    monkeypatch.setattr(dispatch, "maf",
-                        SimpleNamespace(run_mode=lambda *a, **k: res))
-    monkeypatch.setattr(dispatch, "gateway",
-                        SimpleNamespace(ask=ask_mock))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    try:
-        result = dispatch.maf_execute(
-            103, 898, "任务说明。", "sequential", _AGENTS,
-            prompt, manager=None, attempt=1)
-    except Exception as e:  # noqa: BLE001 - the harness returns it
-        result = e
-    return result
 
 
 _E2E_DOC = """§1 概述
@@ -422,48 +235,5 @@ TC3：["引用检查对已存在路径返回通过", "引用检查对不存在�
 """
 
 
-def test_citation_error_carries_abbrev_hint_e2e(tmp_path, monkeypatch):
-    """Minimal doc through the real dispatch.maf_execute (mocked
-    model calls, v82 harness shape): the abbreviated citation must
-    raise _T1ContentMissingError whose message names BOTH real files
-    and tells the next round to cite them separately -- one path per
-    line, never a 、-joined string."""
-    workdir_root = tmp_path / "deploys"
-    ref_dir = workdir_root / "103" / "task-898" / "ref"
-    _make_ref_tree(ref_dir, ["platform-snapshot.txt",
-                             "platform-snapshot.json",
-                             "V82-CITATION-REGEX-20261205.md"])
-    result = _run_maf_execute(monkeypatch, workdir_root, _E2E_DOC,
-                              "写 T1 需求文档。")
-    assert isinstance(result, dispatch._T1ContentMissingError), result
-    msg = str(result)
-    assert msg.startswith("T1 文档引用了不存在的证据路径（编造）：\n")
-    assert "ref/platform-snapshot.txt/json" in msg
-    assert "疑似" in msg and "分开引用" in msg
-    assert "ref/platform-snapshot.txt" in msg
-    assert "ref/platform-snapshot.json" in msg
-    for ln in msg.splitlines():
-        assert ln.count("ref/") <= 1, ln
 
 
-def test_real_r2_doc_carries_abbrev_hint_e2e(tmp_path, monkeypatch):
-    """The REAL run-99 r2 analyst doc, through the real
-    dispatch.maf_execute with the REAL run-99 instruction as the
-    prompt: content gate passes (as in production r2), the citation
-    gate refuses the one abbreviated path, and the rejection carries
-    the repair hint naming both snapshot files."""
-    workdir_root = tmp_path / "deploys"
-    ref_dir = workdir_root / "103" / "task-898" / "ref"
-    _make_ref_tree(ref_dir, _RUN99_REF_FILES)
-    doc = _fixture("run99-r2-analyst.txt")
-    instruction = _fixture("run99-instruction.txt")
-    result = _run_maf_execute(monkeypatch, workdir_root, doc, instruction)
-    assert isinstance(result, dispatch._T1ContentMissingError), result
-    msg = str(result)
-    assert "T1 文档引用了不存在的证据路径（编造）" in msg
-    assert "ref/platform-snapshot.txt/json" in msg
-    assert "疑似" in msg and "分开引用" in msg
-    assert "ref/platform-snapshot.txt" in msg
-    assert "ref/platform-snapshot.json" in msg
-    for ln in msg.splitlines():
-        assert ln.count("ref/") <= 1, ln

@@ -333,7 +333,7 @@ AGENTS_MD = """# ONE-OS 源码地图（只读这里需要的部分，不要整�
 - src/chat_router.py：聊天意图（classify_smart 模型判断，classify 关键词兜底）、状态回答、交付回帖。
 - src/engine.py：执行引擎（规划→Codex→程序验收→复核→交付）。src/autonomy.py：自修复、发布队列、自动续跑。
 - src/release.py：发布门。src/lessons.py：失败经验。src/codex_client.py：Codex 调用。src/gateway.py：单次模型调用与预算预查。
-- src/dispatch.py：旧的九步流水线（11k 行，大部分是历史逻辑）；create_dispatch / resume_dispatch / log_step 仍在用。只按函数名 rg 定位，不要通读。
+- src/dispatch.py：派单记录与预算（create_dispatch / resume_dispatch / log_step / 项目预算），约 700 行；所有任务都走 engine。
 - src/deploy.py：部署中心。src/db.py：SQLite 表结构（init）。src/static/：前端（app.js 行很长，用 rg -o 截取，不要 sed 整行）。
 - 测试：src/tests/，运行 `/root/one-os/.venv/bin/python -m pytest -q src/tests/<文件>`；conftest 自动用临时数据库。src/tests/fixtures/ 是录制数据，不用读。
 - 不要改：fused/room4_enforce.py、fused/fused_gates.py、.env、预算上限常量、密钥读取、急停、发布门。

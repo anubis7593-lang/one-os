@@ -42,85 +42,20 @@ _PROOF_PRECONDITION_LINE = (
 )
 
 
-def test_js_target_parses_with_src_prefix():
-    assert dispatch._code_targets_from_text(_PROOF_TARGET_LINE) == [
-        "src/static/app.js"]
 
 
-def test_proof_instruction_excerpts_parse_to_single_js_target():
-    # Declaration + citations + precondition together: exactly one
-    # target, no phantom 'src/app.js' from the bare citations.
-    text = "\n".join([_PROOF_TARGET_LINE, _PROOF_CITATION_LINE,
-                      _PROOF_PRECONDITION_LINE])
-    assert dispatch._code_targets_from_text(text) == ["src/static/app.js"]
 
 
-def test_bare_js_citations_are_not_targets():
-    # Every bare 'app.js' form in the proof instruction: line
-    # citations, the "全文" census, the bare filename.
-    text = ("app.js:14、app.js:139、app.js:8、app.js:140；全文 setInterval 0 处；"
-            "只改 app.js，只读 load():14、render():139、文件末尾:140 三处附近。")
-    assert dispatch._code_targets_from_text(text) == []
 
 
-def test_naive_extension_would_create_phantom_target():
-    # Why the prefix rule exists: the obvious regex (just adding js
-    # to the .py alternative) extracts a phantom second target from
-    # the real instruction excerpts — 'src/app.js' does not exist in
-    # the repo, _stage_code_targets would leave it un-staged, and
-    # _code_change_summary could never mark it changed, so the
-    # two-target rule (len(targets) >= 2) would fail every submission.
-    # This test pins the hazard; the fix must never produce it.
-    naive = re.compile(r"(?:src/)?([\w\-/]+\.(?:py|js))\b")
-    text = "\n".join([_PROOF_TARGET_LINE, _PROOF_CITATION_LINE,
-                      _PROOF_PRECONDITION_LINE])
-    out = []
-    for m in naive.finditer(text):
-        p = "src/" + m.group(1).lstrip("/")
-        if p not in out:
-            out.append(p)
-    assert out == ["src/static/app.js", "src/app.js"]
-    assert dispatch._code_targets_from_text(text) == ["src/static/app.js"]
 
 
-def test_py_targets_unchanged():
-    # No regression on the .py behaviour the parser has had since
-    # F-RUN-1: bare names, src/ prefix, order, dedup.
-    parse = dispatch._code_targets_from_text
-    assert parse("改 src/maf.py 的 handoff 路径") == ["src/maf.py"]
-    assert parse("改 maf.py 的 handoff 路径") == ["src/maf.py"]
-    assert parse("改 src/dispatch.py 与 src/gateway.py") == [
-        "src/dispatch.py", "src/gateway.py"]
-    assert parse("src/maf.py 再改 src/maf.py") == ["src/maf.py"]
-    assert parse("") == []
-    assert parse(None) == []
 
 
-def test_mixed_py_and_js_targets():
-    # A task naming both kinds keeps order and dedups across kinds.
-    assert dispatch._code_targets_from_text(
-        "改 src/static/app.js 与 src/maf.py") == [
-        "src/static/app.js", "src/maf.py"]
 
 
-def test_css_and_html_are_not_targets():
-    # Deliberate .js-only scope: the repo's other live static files
-    # (style.css, index.html) are not parseable targets yet. A future
-    # task needing them extends the same way; it is not smuggled in
-    # here.
-    assert dispatch._code_targets_from_text(
-        "改 src/static/style.css 与 src/static/index.html") == []
 
 
-def test_error_message_names_js_and_prefix_rule():
-    # The raise itself lives in codex_execute (needs a DB read), so
-    # the message wording is asserted on the module source: the new
-    # wording must name .js and the src/ prefix rule, and the old
-    # .py-only wording must be gone.
-    src = Path(dispatch.__file__).read_text(encoding="utf-8")
-    assert "src/*.py 或 src/*.js" in src
-    assert ".js 目标须写全 src/ 路径，如 src/static/app.js" in src
-    assert "须写明要改的 src/*.py（不产出替代模块）" not in src
 
 
 # ---- item 2: pytest overlay stages a modified .js target ----
@@ -155,61 +90,11 @@ def _repo_and_workdir(tmp, app_js, maf=None):
     return repo, workdir
 
 
-def _stage(tmp, repo, workdir):
-    tests = dispatch._workdir_test_files(str(workdir))
-    assert [t.name for t in tests] == ["test_live_page.py"]
-    staged = Path(tmp) / "staged"
-    staged.mkdir()
-    dispatch._stage_pytest_overlay(str(workdir), staged, repo, tests)
-    return staged
 
 
-def test_overlay_stages_modified_js_target():
-    # The proof's T2 pytest reads the target's source text: the
-    # staged copy must be the MODIFIED app.js, not the pristine repo
-    # copy that copytree placed in tmp/src/ first.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, workdir = _repo_and_workdir(tmp, _MODIFIED_APP_JS)
-        staged = _stage(tmp, repo, workdir)
-        got = (staged / "src" / "static" / "app.js").read_text(encoding="utf-8")
-        assert got == _MODIFIED_APP_JS
-        assert "setInterval(load, 30000)" in got
 
 
-def test_overlay_still_stages_py_targets():
-    # No regression: the .py overlay path that has worked since R-1
-    # still wins over the repo copy.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, workdir = _repo_and_workdir(tmp, _PRISTINE_APP_JS, _MODIFIED_MAF)
-        staged = _stage(tmp, repo, workdir)
-        assert (staged / "src" / "maf.py").read_text(encoding="utf-8") == _MODIFIED_MAF
-        assert (staged / "src" / "static" / "app.js").read_text(
-            encoding="utf-8") == _PRISTINE_APP_JS
 
 
-def test_overlay_skips_pycache_and_pyc():
-    # The R-1 loop widened from rglob("*.py") to rglob("*"): bytecode
-    # must not ride along.
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, workdir = _repo_and_workdir(tmp, _MODIFIED_APP_JS)
-        cache = workdir / "src" / "__pycache__"
-        cache.mkdir()
-        (cache / "maf.cpython-311.pyc").write_bytes(b"\x00\x01")
-        staged = _stage(tmp, repo, workdir)
-        assert not (staged / "src" / "__pycache__").exists()
-        assert (staged / "src" / "static" / "app.js").read_text(
-            encoding="utf-8") == _MODIFIED_APP_JS
 
 
-def test_overlay_stages_src_test_at_its_original_relative_path():
-    # V79 (run 92 RC1): a test under workdir/src/tests/ is staged
-    # at tmp/src/tests/ -- its original relative path -- so
-    # parents[N] resolution means the same thing under the harness
-    # as in place. The old behaviour (flat-copy to the tmp root)
-    # broke run 92's TC1-TC5 test file (parents[1] resolved to
-    # deploys/96/ instead of src/).
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, workdir = _repo_and_workdir(tmp, _MODIFIED_APP_JS)
-        staged = _stage(tmp, repo, workdir)
-        assert (staged / "src" / "tests" / "test_live_page.py").exists()
-        assert not (staged / "test_live_page.py").exists()

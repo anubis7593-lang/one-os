@@ -129,61 +129,16 @@ _GENUINE_TC_AND_APPENDIX_DOC = """# 需求与验收标准
 """
 
 
-def test_mention_only_doc_passes_content_gate():
-    # Denial + prose mentions of test cases / Appendix A, no promise
-    # form: the old bare-mention rule failed this with both (b) and
-    # (d) missing.
-    ok, missing = dispatch._t1_content_presence(_MENTION_ONLY_DOC)
-    assert ok, missing
-    assert missing == []
 
 
-def test_restatement_mention_of_appendix_a_passes():
-    # "Appendix A" mentioned only to restate the previous round's
-    # rejection.
-    ok, missing = dispatch._t1_content_presence(_RESTATEMENT_DOC)
-    assert ok, missing
-    assert missing == []
 
 
-def test_promised_tc_without_list_still_fails():
-    # The gate still bites when the doc DOES promise a TC list.
-    ok, missing = dispatch._t1_content_presence(_PROMISED_TC_NO_LIST_DOC)
-    assert ok is False
-    assert missing == ["无 TC assertions 列表"]
 
 
-def test_promised_appendix_without_records_still_fails():
-    # The gate still bites when the doc DOES promise appendix records.
-    ok, missing = dispatch._t1_content_presence(_PROMISED_APPENDIX_NO_RECORDS_DOC)
-    assert ok is False
-    assert missing == ["无附录A记录"]
 
 
-def test_genuine_tc_list_and_appendix_table_pass():
-    ok, missing = dispatch._t1_content_presence(_GENUINE_TC_AND_APPENDIX_DOC)
-    assert ok, missing
-    assert missing == []
 
 
-def test_real_run100_fixtures_content_gate():
-    # r1 CHANGES under V91: 14 TC mentions / 1 listed TC / 0 appendix
-    # records, but no promise-form line -- it no longer fails check-1.
-    # This is the intended trade: check-1 judges promised content,
-    # not completeness; completeness is dept/quality's job (and the
-    # now-affirmative six-item report's). r2/r3/run99-r2 still trigger
-    # (b)/(d) via their TC-list / Appendix A headings and still pass
-    # because the content is present.
-    r1 = _load("run100-r1-analyst.txt")
-    assert dispatch._t1_content_presence(r1) == (True, [])
-    assert dispatch._t1_promised(r1, dispatch._T1_TC_RE) is False
-    assert dispatch._t1_promised(r1, dispatch._T1_APP_RE) is False
-    for name in ("run100-r2-analyst.txt", "run100-r3-analyst.txt",
-                 "run99-r2-analyst.txt"):
-        t = _load(name)
-        assert dispatch._t1_content_presence(t) == (True, []), name
-        assert dispatch._t1_promised(t, dispatch._T1_TC_RE) is True, name
-        assert dispatch._t1_promised(t, dispatch._T1_APP_RE) is True, name
 
 
 # ---------------------------------------------------------------- (b) six-item check
@@ -198,42 +153,10 @@ _DISCUSSION_WORDINGS = (
 )
 
 
-@pytest.mark.parametrize("wording", _DISCUSSION_WORDINGS)
-def test_discussion_wording_does_not_trigger_six_items(wording):
-    # The model-plausible discussion forms: each doc also carries an
-    # unrelated numbered list in the same section -- the old code took
-    # that list as the acceptance list (whole-doc "tail" fallback).
-    doc = ("## §6 门禁求值顺序\n\n%s的讨论文字。\n\n"
-           "1. 第一项内容文字。\n2. 第二项内容文字。\n" % wording)
-    rep = dispatch._t1_completeness_report(doc, "需求与验收标准")
-    assert rep["six_items"]["triggered"] is False, wording
-    assert rep["six_items"]["measured_from"] == "check-name-only", wording
-    assert rep["six_items"]["items"] == {}, wording
-    assert rep["ok"] is True and rep["missing"] == [], wording
 
 
-def test_resume5_discussion_docs_do_not_trigger_six_items():
-    # Live evidence: resume-5 r1's JSON said ok=false, missing 5/6
-    # (measured_from "tail"); r3's said ok=false, missing all 6 --
-    # same class of program output, opposite dept treatment (dept
-    # rejected r1 on it, ignored r3's). Both docs only DISCUSS the
-    # six-item check.
-    for name in ("run100-resume5-r1-analyst.txt",
-                 "run100-resume5-r3-analyst.txt"):
-        t = _load(name)
-        rep = dispatch._t1_completeness_report(t, "需求与验收标准")
-        assert rep["six_items"]["triggered"] is False, name
-        assert rep["six_items"]["measured_from"] == "check-name-only", name
-        assert rep["ok"] is True and rep["missing"] == [], name
-        # and the content gate still passes these real docs
-        assert dispatch._t1_content_presence(t) == (True, []), name
 
 
-def test_lead_in_without_list_does_not_trigger():
-    doc = "## §6 说明\n\n以下六项验收标准见附录。\n\n本节无编号列表。\n"
-    rep = dispatch._t1_completeness_report(doc, "需求与验收标准")
-    assert rep["six_items"]["triggered"] is False
-    assert rep["ok"] is True and rep["missing"] == []
 
 
 def _six_item_doc(lead, n_items=6):
@@ -243,28 +166,8 @@ def _six_item_doc(lead, n_items=6):
     return "## 验收标准\n\n%s：\n\n%s" % (lead, items)
 
 
-@pytest.mark.parametrize("lead", (
-    "六项验收标准",
-    "六项内容",
-    "以下六项",
-    "下列六项",
-    "六项标准",
-    "六项如下",
-))
-def test_genuine_lead_ins_still_count(lead):
-    doc = _six_item_doc(lead)
-    rep = dispatch._t1_completeness_report(doc, "需求与验收标准")
-    assert rep["six_items"]["triggered"] is True, lead
-    assert rep["six_items"]["measured_from"] == "six-item-section", lead
-    assert rep["ok"] is True and rep["missing"] == [], lead
 
 
-def test_genuine_lead_in_missing_item_still_fails():
-    doc = _six_item_doc("以下六项验收标准").replace(
-        "5. 第五项判定条件：A；预期结果：B。\n", "")
-    ok, missing = dispatch._t1_completeness(doc, "需求与验收标准")
-    assert not ok
-    assert missing == ["缺第 5 项"], missing
 
 
 # ---------------------------------------------------------------- (c) reviewer excerpt
@@ -280,87 +183,17 @@ _R1_EXPECTED_LINES = (
 )
 
 
-def test_resume5_reviewer_with_verdict_keeps_excerpt():
-    rev = _load("run100-resume5-reviewer-r1.txt")
-    body = _load("run100-resume5-r1-analyst.txt")
-    ex = dispatch._t1_reviewer_diag_excerpt([{"text": rev}], body)
-    expected = "；同轮复核员诊断摘录：" + " / ".join(_R1_EXPECTED_LINES)
-    assert ex == expected
-    assert len(ex) == 331
 
 
-def test_resume5_reviewers_without_verdict_return_empty():
-    # r2 is 392 chars of continuation text (not a review); r3 is a
-    # 160-char status line. The old keyword rule quoted both.
-    for rev_name, body_name in (
-            ("run100-resume5-reviewer-r2.txt", "run100-resume5-r2-analyst.txt"),
-            ("run100-resume5-reviewer-r3.txt", "run100-resume5-r3-analyst.txt")):
-        rev = _load(rev_name)
-        body = _load(body_name)
-        assert dispatch._t1_reviewer_diag_excerpt(
-            [{"text": rev}], body) == "", rev_name
 
 
-def test_synthetic_reviewer_without_verdict_returns_empty():
-    body = _GENUINE_TC_AND_APPENDIX_DOC
-    reviewer = (
-        "## 复核意见\n"
-        "附录A 两条记录被写成泛化套话，格式不完整，缺少核对人列。\n"
-        "TC 格式要求断言列表加原始指令引用，上一轮没有引用指令原文。\n")
-    assert dispatch._t1_reviewer_diag_excerpt(
-        [{"agent": "reviewer", "text": reviewer}], body) == ""
 
 
-def test_synthetic_reviewer_with_verdict_quotes_diagnosis():
-    body = _GENUINE_TC_AND_APPENDIX_DOC
-    reviewer = (
-        "## 复核意见\n"
-        "结论：不通过。\n"
-        "附录A 两条记录被写成泛化套话，格式不完整，缺少核对人列。\n"
-        "TC 格式要求断言列表加原始指令引用，上一轮没有引用指令原文。\n")
-    ex = dispatch._t1_reviewer_diag_excerpt(
-        [{"agent": "reviewer", "text": reviewer}], body)
-    assert "附录A 两条记录被写成泛化套话" in ex
-    assert "断言列表加原始指令引用" in ex
 
 
-def test_verdict_reference_is_not_a_verdict():
-    # The r2 shape in synthetic form: "reject" / "conclusion" appear
-    # only as references to someone else's rejection / a section name.
-    body = _GENUINE_TC_AND_APPENDIX_DOC
-    reviewer = (
-        "本文档作为 T1 定稿交付，对质量驳回 #606 的逐项回应见第 0 节，"
-        "门禁求值顺序结论见第 0.4 节，附录 A 引用存在性核对表共 27 条。\n"
-        "TC 数量逐条清点见第 7 节，格式问题已在正文修正。\n")
-    assert dispatch._t1_reviewer_diag_excerpt(
-        [{"agent": "reviewer", "text": reviewer}], body) == ""
 
 
 # ---------------------------------------------------------------- format detail
 
-def test_format_detail_states_promise_trigger_tc():
-    doc = ("# 需求与验收标准\n\n§0 背景\n\n"
-           "### 验收标准（TC 列表）\n\n"
-           "AC 表：测试用例一、测试用例二；另见测试用例三与测试用例四。\n\n"
-           "§1 结论\n")
-    ok, missing = dispatch._t1_content_presence(doc)
-    assert ok is False and missing == ["无 TC assertions 列表"]
-    detail = dispatch._t1_missing_format_detail(doc, missing)
-    assert "触发规则" in detail
-    assert "承诺 1 处" in detail
-    assert "提及 5 处" in detail
-    assert "单纯提及" in detail
-    assert "正文出现" not in detail
-    assert "[\"断言1\"" in detail
 
 
-def test_format_detail_states_promise_trigger_appendix():
-    doc = "# 需求与验收标准\n\n§0 背景\n\n# 附录A 自证记录\n\n1. 第一条\n2. 第二条\n"
-    ok, missing = dispatch._t1_content_presence(doc)
-    assert ok is False and missing == ["无附录A记录"]
-    detail = dispatch._t1_missing_format_detail(doc, missing)
-    assert "触发规则" in detail
-    assert "附录A" in detail
-    assert "承诺 1 处" in detail
-    assert "编号/要点列表不计分" in detail
-    assert "正文出现" not in detail

@@ -367,78 +367,16 @@ def _fake_run_mode(analyst_text, reviewer_text, analyst_used=1000):
     }
 
 
-def _run_maf_execute(tmp_path, monkeypatch, analyst_text, reviewer_text,
-                     title="需求与验收标准"):
-    """Run the real dispatch.maf_execute with mocked model calls
-    (v89 harness shape); returns the result or the raised exception."""
-    workdir_root = tmp_path / "deploys"
-    ask_mock = mock.Mock(side_effect=[])
-    monkeypatch.setattr(dispatch, "db", lambda: _FakeDB({"title": title}))
-    monkeypatch.setattr(dispatch, "maf", SimpleNamespace(
-        run_mode=lambda *a, **k: _fake_run_mode(analyst_text, reviewer_text)))
-    monkeypatch.setattr(dispatch, "gateway", SimpleNamespace(ask=ask_mock))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    agents = [
-        {"name": "analyst", "model": "anthropic/claude-sonnet-5"},
-        {"name": "reviewer", "model": "anthropic/claude-sonnet-5"},
-    ]
-    try:
-        return dispatch.maf_execute(
-            101, 880, "任务说明。", "sequential", agents,
-            "写需求与验收标准。", manager=None, attempt=1)
-    except Exception as exc:  # noqa: BLE001 - the raised error IS the assertion
-        return exc
 
 
-def test_empty_analyst_output_is_execution_failure(tmp_path, monkeypatch):
-    """Resume-7 r2: analyst returned 0 chars. The round must fail
-    loudly, not send the reviewer's text to dept as the deliverable."""
-    res = _run_maf_execute(
-        tmp_path, monkeypatch, "", "复核意见：通过。")
-    assert isinstance(res, dispatch._T1ContentMissingError)
-    assert "为空" in str(res)
 
 
-def test_empty_analyst_output_whitespace_only(tmp_path, monkeypatch):
-    res = _run_maf_execute(tmp_path, monkeypatch, "   \n\n", "复核意见：通过。")
-    assert isinstance(res, dispatch._T1ContentMissingError)
 
 
-def test_reviewer_text_is_not_the_deliverable(tmp_path, monkeypatch):
-    """The check reads the ASSIGNEE's output specifically, so a long
-    reviewer report cannot mask an empty analyst output."""
-    res = _run_maf_execute(
-        tmp_path, monkeypatch, "", "复核通过。文档完整，grep 输出（模拟）：……")
-    assert isinstance(res, dispatch._T1ContentMissingError)
-    assert "复核员输出不能替代交付物" in str(res) or "为空" in str(res)
 
 
-def test_simulated_review_output_is_rejected(tmp_path, monkeypatch):
-    """Resume-7 r2: the reviewer "reviewed" a nonexistent
-    analyst-r4.txt file with self-labelled simulated grep output."""
-    res = _run_maf_execute(
-        tmp_path, monkeypatch, "交付物正文内容，足够长的文档。",
-        "复核意见：grep 输出（模拟）：analyst-r4.txt 存在")
-    assert isinstance(res, dispatch._T1ContentMissingError)
-    assert "模拟" in str(res)
 
 
-def test_simulated_review_regex_cases():
-    assert dispatch._maf_simulated_review_match(
-        [{"agent": "reviewer", "text": "grep 输出（模拟）：xxx"}])
-    assert dispatch._maf_simulated_review_match(
-        [{"agent": "reviewer", "text": "模拟输出如下"}])
-    assert dispatch._maf_simulated_review_match(
-        [{"agent": "verifier", "text": "模拟核对结果"}])
-    # A real simulated test run is not fabricated evidence.
-    assert not dispatch._maf_simulated_review_match(
-        [{"agent": "reviewer", "text": "已做模拟测试，真实结果如下"}])
-    # An analyst doc describing a simulation is out of scope.
-    assert not dispatch._maf_simulated_review_match(
-        [{"agent": "analyst", "text": "模拟输出如下"}])
-    assert not dispatch._maf_simulated_review_match(
-        [{"agent": "reviewer", "text": "复核通过，无问题"}])
 
 
 # ================= item 4: director reassign survives dispatch =================
@@ -578,151 +516,30 @@ def test_reassign_same_model_as_director_needs_confirm():
 
 # ================= item 5: ref/ citations (placement, not regex) =================
 
-def test_dash_suffix_citation_is_not_parsed():
-    """The U+2014 suffix is NOT a citation: the regex's exclusion set
-    deliberately drops it. This pins the instruction syntax rule for
-    resume-8 -- write ref/X.md（说明）, never ref/X.md——说明."""
-    assert dispatch._t1_ref_citations(
-        "见 ref/OBS-RUN100-RESUME6-20261206.md——第六次续跑观察员报告") == []
-    assert dispatch._t1_ref_citations(
-        "见 ref/V94-MATERIAL-INJECTION-REPORT-20261206.md——材料注入报告") == []
 
 
-def test_parenthesised_citation_is_parsed():
-    assert dispatch._t1_ref_citations(
-        "见 ref/OBS-RUN100-RESUME6-20261206.md（第六次续跑观察员报告）") == [
-        "OBS-RUN100-RESUME6-20261206.md"]
 
 
-def test_citation_check_passes_when_files_placed(tmp_path):
-    """The fix for item 5 is placement: when the two reports exist in
-    ref/, citation_ok passes."""
-    ref = tmp_path / "ref"
-    ref.mkdir(parents=True, exist_ok=True)
-    for name in ("OBS-RUN100-RESUME6-20261206.md",
-                 "V94-MATERIAL-INJECTION-REPORT-20261206.md"):
-        (ref / name).write_text("x", encoding="utf-8")
-    doc = ("见 ref/OBS-RUN100-RESUME6-20261206.md（第六次续跑观察员报告）\n"
-           "见 ref/V94-MATERIAL-INJECTION-REPORT-20261206.md（材料注入报告）\n")
-    ok, fab = dispatch._t1_citation_check(doc, ref)
-    assert ok is True and fab == []
 
 
-def test_citation_check_fails_when_files_missing(tmp_path):
-    ref = tmp_path / "ref"
-    ref.mkdir(parents=True, exist_ok=True)
-    doc = ("见 ref/OBS-RUN100-RESUME6-20261206.md（第六次续跑观察员报告）\n"
-           "见 ref/V94-MATERIAL-INJECTION-REPORT-20261206.md（材料注入报告）\n")
-    ok, fab = dispatch._t1_citation_check(doc, ref)
-    assert ok is False
-    assert fab == ["ref/OBS-RUN100-RESUME6-20261206.md",
-                   "ref/V94-MATERIAL-INJECTION-REPORT-20261206.md"]
 
 
 # ================= item 6: re-review cap =================
 
-def test_rereview_cap_is_8192_and_retry_doubles():
-    assert dispatch._MAF_REREVIEW_MAX_TOKENS == 8192
 
 
-def _run_maf_execute_truncated(tmp_path, monkeypatch, ask_side_effects):
-    """MAF round where the analyst hits the cap: run_mode returns a
-    truncated draft, the driver continues it, then re-reviews the
-    merged doc. Returns (result_or_error, ask_mock, workdir)."""
-    workdir_root = tmp_path / "deploys"
-    ask_mock = mock.Mock(side_effect=ask_side_effects)
-    cap = dispatch._maf_max_tokens("sequential")
-    # v89 shape: truncation is detected from usage.completion_tokens
-    # reaching the cap (no top-level completion_tokens / finish_reason).
-    run_mode_result = {
-        "mode": "sequential",
-        "run_id": "maf-sequential-test",
-        "outputs": [
-            {"agent": "analyst", "text": "草稿正文。",
-             "usage": {"completion_tokens": cap}},
-            {"agent": "reviewer", "text": "复核通过。",
-             "usage": {"completion_tokens": 100}},
-        ],
-        "total_tokens": 50000,
-        "final_state": "done",
-        "handoff_path": "n/a",
-        "empty_reply_diagnostics": [],
-        "small_text_diagnostics": [],
-        "empty_replies": 0,
-    }
-    monkeypatch.setattr(dispatch, "db",
-                        lambda: _FakeDB({"title": "技术方案与实现"}))
-    monkeypatch.setattr(dispatch, "maf", SimpleNamespace(
-        run_mode=lambda *a, **k: run_mode_result))
-    monkeypatch.setattr(dispatch, "gateway", SimpleNamespace(ask=ask_mock))
-    monkeypatch.setattr(dispatch, "deploy",
-                        SimpleNamespace(DEPLOY_ROOT=str(workdir_root)))
-    agents = [
-        {"name": "analyst", "model": "anthropic/claude-sonnet-5"},
-        {"name": "reviewer", "model": "anthropic/claude-sonnet-5"},
-    ]
-    try:
-        res = dispatch.maf_execute(
-            101, 880, "任务说明。", "sequential", agents,
-            "写技术方案。", manager=None, attempt=1)
-        return res, ask_mock, workdir_root / "101" / "task-880"
-    except Exception as exc:  # noqa: BLE001 - the raised error IS the assertion
-        return exc, ask_mock, workdir_root / "101" / "task-880"
 
 
-def test_rereview_first_try_at_8192(tmp_path, monkeypatch):
-    """First re-review try at 8192 (not 4096); when it lands, only one
-    re-review call happens."""
-    res, ask_mock, _wd = _run_maf_execute_truncated(tmp_path, monkeypatch, [
-        ("补写的结尾内容。", 100),          # continuation
-        ("复核意见：通过，无问题。", 200),   # re-review first try
-    ])
-    assert not isinstance(res, Exception), res
-    rereview = [c for c in ask_mock.call_args_list
-                if c.kwargs.get("role") == "reviewer"]
-    assert len(rereview) == 1
-    assert rereview[0].kwargs["max_tokens"] == 8192
 
 
-def test_rereview_retry_doubles_to_16384(tmp_path, monkeypatch):
-    """A cap-starved first re-review try (empty) retried at 16384."""
-    res, ask_mock, _wd = _run_maf_execute_truncated(tmp_path, monkeypatch, [
-        ("补写的结尾内容。", 100),          # continuation
-        ("", 0),                           # re-review first try: empty
-        ("复核意见：通过，无问题。", 200),   # re-review retry
-    ])
-    assert not isinstance(res, Exception), res
-    rereview = [c for c in ask_mock.call_args_list
-                if c.kwargs.get("role") == "reviewer"]
-    assert len(rereview) == 2
-    assert rereview[0].kwargs["max_tokens"] == 8192
-    assert rereview[1].kwargs["max_tokens"] == 16384
 
 
 # ================= item 7: continuation sends only the tail =================
 
-def test_continuation_prompt_sends_only_tail(tmp_path):
-    draft = "HEAD-MARKER-" + "甲" * 19900 + "TAIL-MARKER-断点在此"
-    prompt = dispatch._build_continuation_prompt(
-        "需求与验收标准", draft, "指令原文。", tmp_path)
-    assert "HEAD-MARKER" not in prompt
-    assert "TAIL-MARKER" in prompt
-    assert "末尾部分" in prompt
-    assert "只输出缺失的剩余内容" in prompt
-    assert len(prompt) < 12000
 
 
-def test_continuation_prompt_short_draft_unchanged(tmp_path):
-    draft = "短稿正文。"
-    prompt = dispatch._build_continuation_prompt(
-        "需求与验收标准", draft, "指令原文。", tmp_path)
-    assert draft in prompt
-    assert "末尾部分" not in prompt
 
 
-def test_continuation_tail_covers_splice_window():
-    assert dispatch._MAF_CONTINUATION_TAIL_CHARS >= dispatch._MAF_SPLICE_TAIL_CHARS
-    assert dispatch._MAF_CONTINUATION_TAIL_CHARS == 8000
 
 
 # ================= item 8: dedicated diagnosis template =================
@@ -741,41 +558,7 @@ def test_diagnosis_template_plans_single_doc_task():
         assert rows[0]["status"] == "ready"
 
 
-def test_diagnosis_task_routes_to_maf_sequential():
-    with _db.db() as c:
-        mode, _reason = dispatch.executor_mode(
-            "strategy", "失败根因诊断报告", template="独立诊断")
-        assert mode == "maf:sequential"
-        # ...while the same title under 功能上线 has no executor.
-        mode, _reason = dispatch.executor_mode(
-            "strategy", "失败根因诊断报告", template="功能上线")
-        assert mode == "none"
 
 
-def test_diagnosis_title_is_a_doc_task():
-    assert dispatch._is_doc_task("失败根因诊断报告") is True
 
 
-def test_auto_diagnose_uses_diagnosis_template(monkeypatch):
-    with _db.db() as c:
-        pid = c.execute("INSERT INTO projects(name,goal) VALUES (?,?)",
-                        ("diag-auto", "x")).lastrowid
-        rid = c.execute(
-            "INSERT INTO dispatch_runs(project_id,instruction,template,status,budget_tokens,used_tokens) "
-            "VALUES (?,?,?,'failed',150000,1000)",
-            (pid, "做个测试", "功能上线")).lastrowid
-    # The driver thread is stubbed out; create_dispatch runs for real
-    # so the created run row's template is what the test asserts on.
-    monkeypatch.setattr(dispatch, "_start_diagnosis_run", lambda run_id: None)
-    monkeypatch.setattr(
-        dispatch, "read_budget", lambda: {"used": 1000000, "total": 10000000})
-    with _db.db() as c:
-        diag_rid = dispatch._maybe_auto_diagnose(c, rid, "failed", "测试失败")
-    assert diag_rid is not None
-    with _db.db() as c:
-        row = c.execute(
-            "SELECT template, instruction FROM dispatch_runs WHERE id=?",
-            (diag_rid,)).fetchone()
-        assert row["template"] == "独立诊断"
-        assert row["instruction"].startswith("[独立诊断]")
-        assert "run #%d" % rid in row["instruction"]
