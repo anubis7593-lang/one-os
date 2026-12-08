@@ -30,7 +30,7 @@ def test_agreeing_model_keeps_keyword_routing(ai):
 
 
 def test_fallback_when_model_fails_or_garbles(ai, monkeypatch):
-    q = "预算还剩多少？"
+    q = "帮我查一下待办账本"
     assert chat_router.classify_smart(q)["kind"] == "status"      # ask raises -> keywords
     ai[q] = "我觉得是工作"
     assert chat_router.classify_smart(q)["kind"] == "status"      # unparseable -> keywords

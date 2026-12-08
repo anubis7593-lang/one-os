@@ -30,6 +30,18 @@ STATUS_NOUNS = ("预算", "账本", "待办", "任务", "项目", "员工", "派
 # R10-A4：STATUS_QUERIES 里去掉“状态”——“状态”仍是状态名词，但光提“状态”
 # 二字不再算查询口吻；真正的查状态查询自带查/看/多少/剩/统计/进度，或是短句。
 STATUS_QUERIES = ("查", "看", "多少", "还剩", "用了", "花了", "显示", "告诉", "统计", "进度", "剩", "?", "？")
+_LIVE_TASK_QUERY = re.compile(
+    r"(?:请问\s*)?(?:现在|目前|当前)?\s*(?:1号|你)?\s*(?:都)?"
+    r"(?:正?在(?:做|跑|执行|处理)\s*(?:些)?(?:什么|哪些)(?:任务|工作|派单)?"
+    r"|有(?:什么|哪些|多少)(?:任务|派单)在(?:运行|执行)"
+    r"|(?:有)?(?:正在运行|正在执行|运行中|执行中)的(?:任务|派单)(?:有)?(?:哪些|什么|多少|吗)?)"
+    r"\s*[?？。]?"
+)
+_GLOBAL_BUDGET_QUERY = re.compile(
+    r"(?:请问\s*)?(?:现在|目前|当前)?\s*(?:ONE-OS\s*)?(?:全局)?预算\s*"
+    r"(?:还?剩(?:余)?多少|还有多少|(?:已(?:经)?|一共)?(?:用|花)(?:了)?多少|总额(?:是)?多少)\s*[?？。]?",
+    re.IGNORECASE,
+)
 WORK_VERBS = ("做", "建", "改", "修", "加", "写", "发", "爬", "整理", "生成", "部署", "开发", "设计", "制作", "优化", "处理", "上架", "发布", "拍", "剪")
 # 功能标记与 dispatch.parse_instruction 的“功能上线”关键词对应。
 _FEATURE_COMMANDS = ("加一个功能", "加个功能", "新增功能")
@@ -179,7 +191,10 @@ def classify(text):
     # 1) status：状态名词 + 查询词，或短句只说名词且不含明确动作词。
     # “状态”已不在 STATUS_QUERIES 里（R10-A4），光提“状态”不触发查询分支；
     # 短句分支须无明确动作词（“把任务状态改成已完成”含“改”，不走 status）。
-    # 查询词同样用 _has_query_word（R10-A5）。
+    # 明确的全局查询可以没有问号或查询词，例如询问正在做的工作。
+    if _LIVE_TASK_QUERY.fullmatch(t) or _GLOBAL_BUDGET_QUERY.fullmatch(t):
+        return {"kind": "status", "domain": "switchboard", "position": "中央总机",
+                "reason": "全局状态查询", "template": None}
     if _has(t, STATUS_NOUNS) and (_has_query_word(t)
                                   or (len(t) <= 12 and not _has_action_verb(t))):
         return {"kind": "status", "domain": "switchboard", "position": "中央总机",
@@ -226,7 +241,7 @@ def classify_smart(text, project_id=None):
     supplies domain/position for qa routing."""
     kw = classify(text)
     t = (text or "").strip()
-    if not t:
+    if not t or _LIVE_TASK_QUERY.fullmatch(t) or _GLOBAL_BUDGET_QUERY.fullmatch(t):
         return kw
     try:
         from . import gateway
@@ -289,6 +304,8 @@ def status_topic(text):
         return "budget"
     if "账本" in t or "待办" in t:
         return "pending"
+    if _LIVE_TASK_QUERY.fullmatch(t):
+        return "tasks"
     if "派单" in t:
         return "dispatch"
     if "部署" in t:
@@ -302,16 +319,66 @@ def status_topic(text):
     return "overview"
 
 
+def _one_sentence(text):
+    sentence = re.split(r"[\r\n。！？]", (text or "").strip(), maxsplit=1)[0]
+    return sentence if len(sentence) <= 120 else sentence[:120] + "…"
+
+
+def _execution_status(c):
+    from .db import rows
+
+    runs = rows(c, """
+        SELECT r.id, r.instruction, r.used_tokens, s.step, m.detail AS model_detail,
+               (SELECT GROUP_CONCAT(DISTINCT a.model_id) FROM project_assignments a
+                WHERE a.run_id=r.id AND a.status='active') AS assigned_models
+        FROM dispatch_runs r
+        LEFT JOIN dispatch_steps s ON s.id=(
+            SELECT id FROM dispatch_steps WHERE run_id=r.id ORDER BY id DESC LIMIT 1)
+        LEFT JOIN dispatch_steps m ON m.id=(
+            SELECT id FROM dispatch_steps WHERE run_id=r.id
+              AND (step LIKE 'Codex 第 % 轮' OR step LIKE '独立复核 第 % 轮'
+                   OR step IN ('规划', '换方法'))
+            ORDER BY id DESC LIMIT 1)
+        WHERE r.status='running'
+        ORDER BY r.id DESC
+    """)
+    if runs:
+        lines = ["全局有 %d 个任务在运行：" % len(runs)]
+        for run in runs:
+            # The engine logs the chosen coder in planning and the model used
+            # in Codex and review steps. Active assignments cover older runs.
+            model = re.search(r"(?:^|→\s*|（|下一轮用 )([\w.-]+/[\w.-]+)", run["model_detail"] or "")
+            model_name = model[1] if model else run["assigned_models"] or "待记录"
+            lines.append("run #%d：%s，已用 %d Token，模型 %s，当前步骤（最近记录）%s。" % (
+                run["id"], _one_sentence(run["instruction"]), run["used_tokens"] or 0,
+                model_name, run["step"] or "待记录"))
+        return "\n".join(lines)
+
+    placeholders = ",".join("?" for _ in TERMINAL_RUN)
+    recent = rows(c, "SELECT id,status,used_tokens,error,deliver_url FROM dispatch_runs "
+                  f"WHERE status IN ({placeholders}) ORDER BY COALESCE(finished,created) DESC,id DESC LIMIT 3",
+                  TERMINAL_RUN)
+    lines = ["没有在运行的任务。"]
+    if recent:
+        lines.append("最近结束的任务：")
+        for run in recent:
+            result = _RUN_RESULTS[run["status"]]
+            detail = _one_sentence(run["error"]) or run["deliver_url"]
+            if detail:
+                result += "（%s）" % detail
+            lines.append("run #%d：%s，已用 %d Token。" % (run["id"], result, run["used_tokens"] or 0))
+    return "\n".join(lines)
+
+
 def status_answer(c, project_id, text):
     """读库回答状态问题。返回一段短文本；不调模型。"""
     from .db import rows, read_global_budget
-    from . import dispatch as _dispatch
     topic = status_topic(text)
     if topic == "budget":
         gb = read_global_budget()
-        pb = _dispatch.project_budget(c, project_id)
-        return ("ONE-OS 全局预算已用 %d / %d Token；本项目已用 %d / 上限 %d，剩余 %d Token。" % (
-            gb.get("used", 0), gb.get("total", 0), pb["used"], pb["budget_total"], pb["remaining"]))
+        used, total = gb["used"], gb["total"]
+        return "ONE-OS 全局预算已用 %d Token，总额 %d Token，剩余 %d Token。" % (
+            used, total, max(0, total - used))
     if topic == "pending":
         by = {r["status"]: r["n"] for r in rows(c,
             "SELECT status,COUNT(*) n FROM pending_tasks GROUP BY status")}
@@ -323,15 +390,7 @@ def status_answer(c, project_id, text):
             lines.append("#%d %s" % (it["id"], it["title"]))
         return "\n".join(lines)
     if topic == "tasks":
-        by = {r["status"]: r["n"] for r in rows(c,
-            "SELECT status,COUNT(*) n FROM tasks WHERE project_id=? GROUP BY status", (project_id,))}
-        items = rows(c, "SELECT id,title,status FROM tasks WHERE project_id=? ORDER BY id DESC LIMIT 5", (project_id,))
-        lines = ["本项目任务 %d 个：待命 %d，待领取 %d，工作中 %d，待审核 %d，已验收 %d，待人工 %d。" % (
-            sum(by.values()), by.get("pending", 0), by.get("ready", 0), by.get("running", 0),
-            by.get("review", 0), by.get("done", 0), by.get("blocked", 0))]
-        for it in items:
-            lines.append("#%d %s（%s）" % (it["id"], it["title"], it["status"]))
-        return "\n".join(lines)
+        return _execution_status(c)
     if topic == "projects":
         items = rows(c, "SELECT id,name FROM projects ORDER BY id")
         lines = ["项目 %d 个：" % len(items)]
@@ -401,8 +460,12 @@ def dispatch_notice(user_body, template, est_lo, est_hi, cap, run_id):
                 template, run_id))
 
 
-TERMINAL_RUN = ("done", "done_partial", "failed", "stopped_budget",
-                "cancelled", "stopped", "interrupted")
+_RUN_RESULTS = {
+    "done": "完成", "done_partial": "部分完成", "failed": "失败",
+    "stopped_budget": "预算用尽", "cancelled": "已取消", "stopped": "已停止",
+    "interrupted": "已中断",
+}
+TERMINAL_RUN = tuple(_RUN_RESULTS)
 
 
 def check_deliveries(c):
