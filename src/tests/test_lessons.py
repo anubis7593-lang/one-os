@@ -33,11 +33,12 @@ def test_engine_feeds_lessons_into_prompt(env):
 
 
 def test_same_problem_twice_changes_method(env):
-    efforts = []
+    efforts, models = [], []
     seq = [impl, impl, lambda ws: add_test(ws)]
     from src import codex_client
     def rwb(project_id, prompt, workdir, **kw):
         efforts.append(kw.get("reasoning_effort"))
+        models.append(kw.get("model"))
         env["calls"]["codex"].append({"prompt": prompt})
         seq.pop(0)(Path(workdir))
         return {"text": "", "tool_calls": [], "changed_files": [], "elapsed_s": 1, "thread_id": None}, 10
@@ -45,6 +46,8 @@ def test_same_problem_twice_changes_method(env):
     engine.run(env["rid"])
     r, steps = run_status(env["rid"])
     assert r["status"] == "done", steps
-    assert efforts[0] == engine.CODER_EFFORT and efforts[2] == "high"
+    # medium now starts on luna; the repeated problem moves the next round to sol (stronger model first, then higher effort)
+    assert efforts[0] == engine.CODER_EFFORT and efforts[2] == "medium"
+    assert models[0] == "openai/gpt-5.6-luna" and models[2] == "openai/gpt-6.2-sol"
     assert "第二次出现" in env["calls"]["codex"][2]["prompt"]
     assert any(s["step"] == "换方法" for s in steps)

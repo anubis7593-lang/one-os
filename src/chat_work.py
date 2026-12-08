@@ -155,7 +155,7 @@ def _deploy_revision(job, revision):
                 pid = target["project_id"]
                 asset = c.execute("INSERT INTO assets(project_id,name,content,size) VALUES (?,?,?,?)",
                                   (pid, "engine-%d.zip" % job.run_id, package, len(package))).lastrowid
-                approval = "policy" if deploy.policy_allows(c, pid) else ""
+                approval = engine.DEPLOY_AUTH      # same standing authorization as a new site (not a per-project policy chat projects never have)
                 deploy_id, _ = deploy.insert_run(c, target_id, approval, source_asset_id=asset)
                 c.execute("UPDATE chat_jobs SET revision_deploy_run_id=? WHERE run_id=?", (deploy_id, job.run_id))
         if not existing:

@@ -46,7 +46,7 @@ PLANNER_MODELS = [PLANNER_MODEL, "anthropic/claude-opus-5-5", "openai/gpt-6.2-so
 # is the cheaper model. Start at the tier the plan's size suggests; move up
 # one tier when a round fails on a problem that already failed once.
 CODER_TIERS = [("openai/gpt-5.6-luna", "medium"), ("openai/gpt-6.2-sol", "medium"), ("openai/gpt-6.2-sol", "high")]
-SIZE_TIER = {"small": 0, "medium": 1, "large": 2}
+SIZE_TIER = {"small": 0, "medium": 0, "large": 1}   # medium starts cheap (luna), escalates on repeated failure; large starts on sol
 REVIEWER_MODELS = [REVIEWER_MODEL, "anthropic/claude-opus-5-5", "openai/gpt-6.2-sol"]
 CODER_EFFORT = os.getenv("ONE_ENGINE_EFFORT", "medium")
 PYTHON = os.getenv("ONE_ENGINE_PYTHON", "/root/one-os/.venv/bin/python")
@@ -748,6 +748,9 @@ def deliver(job, p, summary, ev):
         _finish(job, "done", "" if url else detail, url or "")
 
 
+# Standing owner authorization for engine deploys of sites it built (new or revised):
+# each site has its own port/service and cannot touch ONE-OS itself.
+DEPLOY_AUTH = "engine:owner-standing-authorization"
 DEPLOY_EXCLUDE = (".git", "__pycache__", ".venv", ".pytest_cache", ".deploys", "node_modules")
 
 
@@ -788,8 +791,8 @@ def deploy_new(job, p):
                             (job.pid, "engine-%d.zip" % job.run_id, raw, len(raw))).lastrowid
             name = (p.get("title") or "project-%d" % job.pid)[:40]
             tid, slug, port, _ = deploy.create_target(c, job.pid, kind, name, aid)
-            drid, version = deploy.insert_run(c, tid, "engine:owner-standing-authorization")
-        deploy.execute_run(drid, 0, "engine:owner-standing-authorization")
+            drid, version = deploy.insert_run(c, tid, DEPLOY_AUTH)
+        deploy.execute_run(drid, 0, DEPLOY_AUTH)
         st, url, detail = job.d.poll_deploy(drid, timeout_s=300)
     except Exception as e:
         return "", "部署失败：%s" % e

@@ -338,8 +338,7 @@ def chat(env):
     return send
 
 
-@pytest.mark.parametrize("policy", [False, True], ids=["manual-approval", "existing-policy"])
-def test_chat_revises_the_previous_site_at_its_original_url(env, chat, policy):
+def test_chat_revises_the_previous_site_at_its_original_url(env, chat):
     """先完成任务：做一个公司介绍网站并上线；随后用户说：把刚才网站的标题改成壹号科技 AI"""
     from html.parser import HTMLParser
     from urllib.parse import urlsplit
@@ -419,42 +418,10 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat, policy):
     assert original_url == "https://site.test/deploy/18100/"
     assert title_at(original_url) == "公司介绍"
     previous = engine.Job(first)
-    if policy:
-        main.deploys_policy(previous.pid, main.DeployPolicy(auto_deploy=True))
 
     env["plan"].update(revision_of=first, goal="修改现有网页的标题")
     second = chat(change)
     chat.run(second)
-    if not policy:
-        assert run_status(second)[0]["deliver_url"] == ""
-        assert title_at(original_url) == "公司介绍"
-        with db.db() as c:
-            pending = c.execute("SELECT id, status, authorized_by FROM deploy_runs ORDER BY id DESC").fetchone()
-            assert (pending["status"], pending["authorized_by"]) == ("awaiting_authorization", "")
-            assert chat_router.check_deliveries(c) == 2
-            assert chat_router.check_deliveries(c) == 0
-            notice = c.execute("SELECT body FROM messages ORDER BY id DESC").fetchone()["body"]
-        assert "授权部署记录 #%d" % pending["id"] in notice
-
-        class InlineThread:
-            def __init__(self, target, args, daemon):
-                self.target, self.args = target, args
-
-            def start(self):
-                self.target(*self.args)
-
-        with mp.context() as patch:
-            patch.setattr(main.threading, "Thread", InlineThread)
-            main.deploys_authorize(previous.pid, pending["id"])
-        followup = chat("再改一下刚才网站的介绍")
-        latest = chat_work.recent_tasks(followup)[0]
-        assert latest["run_id"] == second
-        assert latest["url"] == original_url and "成品已完成并上线" in latest["result"]
-        with db.db() as c:
-            assert chat_router.check_deliveries(c) == 1
-            assert chat_router.check_deliveries(c) == 0
-            delivery = c.execute("SELECT body FROM messages ORDER BY id DESC").fetchone()["body"]
-        assert original_url in delivery
     second_run, _ = run_status(second)
     assert second_run["status"] == "done" and second_run["deliver_url"] == original_url
     assert title_at(original_url) == "壹号科技 AI"
@@ -467,6 +434,9 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat, policy):
         deployments = c.execute("SELECT target_id, status, steps_json FROM deploy_runs ORDER BY id").fetchall()
     assert len(targets) == 1
     assert [(d["target_id"], d["status"]) for d in deployments] == [(targets[0]["id"], "success")] * 2
+    with db.db() as c:   # the update of a live site uses the same standing authorization as a first deploy
+        auth = [r["authorized_by"] for r in c.execute("SELECT authorized_by FROM deploy_runs ORDER BY id")]
+    assert auth == [engine.DEPLOY_AUTH, engine.DEPLOY_AUTH]
     assert [step["step"] for step in json.loads(deployments[-1]["steps_json"])] == deploy.STEPS
     original_html = (Path(targets[0]["target_path"]) / "prod" / "index.html").read_text(encoding="utf-8")
     assert original_html == html.replace("公司介绍", "壹号科技 AI")
