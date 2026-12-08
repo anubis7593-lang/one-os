@@ -78,66 +78,16 @@ def _fail_review(pid, tid, stage, reviewer, problems, reasons):
 
 # ================= item 1: N4 graded allow =================
 
-def test_item1_diagnosis_marker_detected():
-    assert evo.is_diagnosis_instruction("[独立诊断] 派单失败根因诊断")
-    assert evo.is_diagnosis_instruction("做个[维修]任务")
-    assert evo.is_diagnosis_instruction("[根因诊断] 查一下")
-    assert not evo.is_diagnosis_instruction("重做 T1 需求文档")
-    assert not evo.is_diagnosis_instruction("")
 
 
-def _reset_strikes():
-    # Test isolation: the module shares one temp DB, so clear the strike
-    # record for this title before each item-1 test (temp test DB only;
-    # production strike records are never deleted).
-    with _db.db() as c:
-        c.execute("DELETE FROM iteration_records WHERE category='部门执行' AND title=?",
-                  (evo.dispatch_failure_title("failed"),))
-        # fix_verifications is created lazily; only clear it when present.
-        has_fv = c.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fix_verifications'").fetchone()
-        if has_fv:
-            c.execute("DELETE FROM fix_verifications")
 
 
-def _record_3_strikes():
-    _reset_strikes()
-    with _db.db() as c:
-        for _ in range(3):
-            evo.record_failure(c, "部门执行", evo.dispatch_failure_title("failed"),
-                               "派单轮次失败", evidence="run_id=1")
-    with _db.db() as c:
-        assert evo.failure_strikes(c, None, "部门执行", evo.dispatch_failure_title("failed")) == 3
 
 
-def test_item1_gate_blocks_plain_retry_at_3_strikes():
-    _record_3_strikes()
-    with _db.db() as c:
-        assert evo.dispatch_stopped_reason(c) is not None
-        with pytest.raises(ValueError):
-            evo.check_dispatch_allowed(c)
 
 
-def test_item1_gate_allows_diagnosis_at_3_strikes():
-    _record_3_strikes()
-    with _db.db() as c:
-        assert evo.dispatch_stopped_reason(c, allow_diagnosis=True) is None
-        assert evo.check_dispatch_allowed(c, allow_diagnosis=True) is None
 
 
-def test_item1_fix_verified_unblocks_retry_without_deleting_strikes():
-    _record_3_strikes()
-    with _db.db() as c:
-        row = c.execute(
-            "SELECT id FROM iteration_records WHERE category='部门执行' AND title=? "
-            "AND status='open' ORDER BY id DESC LIMIT 1",
-            (evo.dispatch_failure_title("failed"),)).fetchone()
-        rec_id = row["id"]
-        evo.record_fix_verified(c, rec_id, "回归门禁通过")
-        assert evo.is_fix_verified(c, rec_id)
-        assert evo.failure_strikes(c, None, "部门执行", evo.dispatch_failure_title("failed")) == 3
-        assert evo.dispatch_stopped_reason(c) is None
-        assert evo.check_dispatch_allowed(c) is None
 
 
 # ================= item 2: on-demand reads =================

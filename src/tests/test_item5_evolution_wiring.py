@@ -188,31 +188,6 @@ def test_e05_sandbox_triad_still_works(e05_on):
 
 # ================================================================ E02
 
-def test_e02_hook_and_sync_share_canonical_title(conn):
-    """F4+F5: hook title == sync title for the same failed run, so the
-    second sighting bumps strikes instead of opening a duplicate row.
-    Baseline: hook wrote '派单轮次 #92 failed', sync wrote
-    '派单轮次 #92：原因未明' -- two rows, strikes stuck at 1."""
-    conn.execute("INSERT INTO dispatch_runs(id, project_id, status, error, used_tokens)"
-                 " VALUES (92, 1, 'failed', '前置任务 blocked', 360998)")
-    conn.commit()
-    assert evo.dispatch_failure_title("failed") == "派单轮次 failed"
-    r1 = evo.record_failure(conn, "部门执行", evo.dispatch_failure_title("failed"),
-                            "前置任务 blocked", evidence="run_id=92")
-    assert (r1["strikes"], r1["stop"]) == (1, False)
-    res = evo.sync_failures(conn)
-    assert res["already_known"] == 1, res
-    assert res["recorded"] == 0, res
-    rows = conn.execute("SELECT * FROM iteration_records"
-                        " WHERE title='派单轮次 failed'").fetchall()
-    assert len(rows) == 1
-    assert evo.failure_strikes(conn, "v78", "部门执行", "派单轮次 failed") == 1
-    assert evo.should_stop(conn, "v78", "部门执行", "派单轮次 failed") is False
-    # A second sweep is a no-op for strikes: reconciliation must not
-    # count as a new sighting (two syncs alone used to reach 3 strikes).
-    res2 = evo.sync_failures(conn)
-    assert res2 == {"recorded": 0, "already_known": 1, "stopped": []}, res2
-    assert evo.failure_strikes(conn, "v78", "部门执行", "派单轮次 failed") == 1
 
 
 def test_e02_three_strikes_stop(conn):
@@ -242,23 +217,6 @@ def _mk_success_run(conn, run_id, version="20261201-002414"):
     conn.commit()
 
 
-def test_e08_mark_verified_refuses_empty_manifest(conn):
-    """F10: a version recorded with no manifest cannot be marked
-    verified. Baseline: verified=1 on manifest {}, and it became the
-    rollback target that verifies vacuously."""
-    _enable(conn, "E08")
-    _mk_success_run(conn, 2)
-    row = evo.record_version(conn, 1, "20261201-002414", 1, 2, note="item5-test")
-    assert json.loads(row["manifest_json"]) == {}
-    with pytest.raises(ValueError, match="文件清单"):
-        evo.mark_verified(conn, row["id"], evidence="item5-test")
-    assert evo.last_good_version(conn, 1)[0] is None
-    # ...but a version WITH a manifest verifies normally.
-    _mk_success_run(conn, 3, version="20261201-002415")
-    row2 = evo.record_version(conn, 1, "20261201-002415", 1, 3,
-                              manifest={"dispatch.py": "0" * 32})
-    assert evo.mark_verified(conn, row2["id"], evidence="item5-test")["verified"] == 1
-    assert evo.last_good_version(conn, 1)[0]["id"] == row2["id"]
 
 
 def test_e08_verify_rollback_refuses_empty_manifest(conn):
@@ -373,24 +331,6 @@ def _three_dispatch_strikes(c):
                            "前置任务 blocked %d" % i, evidence="run_id=%d" % (90 + i))
 
 
-def test_n4_three_strikes_stop_dispatch(monkeypatch, tmp_path):
-    """N4: a 3-strike same-cause sequence stops a dispatch -- before any
-    project/run row is created, so no orphan tasks are created. The
-    refusal is explicit (ValueError naming the record; the endpoint
-    maps it to 422) and visible in the DB: the 3-strike iteration
-    record is the audit row. Baseline v78 has no gate: create_dispatch
-    succeeds and creates the run."""
-    _tmp_db(monkeypatch, tmp_path)
-    with _db.db() as c:
-        _three_dispatch_strikes(c)
-        assert evo.should_stop(c, "v78", "部门执行", "派单轮次 failed") is True
-        with pytest.raises(ValueError, match="已达 3 次"):
-            create_dispatch(c, "加一个功能：测试三振拦派单", budget_tokens=100000)
-        assert c.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM dispatch_runs").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
-        row = c.execute("SELECT * FROM iteration_records WHERE title='派单轮次 failed'").fetchone()
-        assert row is not None and "已达 3 次" in (row["sections_json"] or "")
 
 
 def test_n4_non_matching_strikes_do_not_stop_dispatch(monkeypatch, tmp_path):
@@ -409,21 +349,6 @@ def test_n4_non_matching_strikes_do_not_stop_dispatch(monkeypatch, tmp_path):
         assert row["status"] == "running"
 
 
-def test_n4_check_helper_contract(conn):
-    """N4 helper contract (the resume gate): check_dispatch_allowed
-    raises naming the 3-strike record after 3 dispatch failures, and
-    passes otherwise. Resume callers (Area 2 resume_dispatch, which
-    does not exist in v78) must consult this helper before flipping a
-    run back to running -- the helper is the single choke point.
-    Baseline v78 has no such helper (AttributeError)."""
-    assert evo.check_dispatch_allowed(conn) is None
-    assert evo.dispatch_stopped_reason(conn) is None
-    _three_dispatch_strikes(conn)
-    with pytest.raises(ValueError, match="已达 3 次"):
-        evo.check_dispatch_allowed(conn)
-    reason = evo.dispatch_stopped_reason(conn)
-    assert reason is not None
-    assert "派单轮次 failed" in reason and "记录 #" in reason
 
 
 # ================================================================ 跟进修复 F9：门禁收集失败不进 needs_reproduction

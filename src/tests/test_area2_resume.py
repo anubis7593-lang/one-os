@@ -495,30 +495,3 @@ def test_create_dispatch_works_on_pre_migration_db(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- (A+) resume gate
 
-def test_resume_refused_when_dispatch_failure_hit_three_strikes(monkeypatch, tmp_path):
-    # Union merge (2026-12-05, Area 2 hard requirement): resume_dispatch
-    # must consult evolution.check_dispatch_allowed before flipping a run
-    # back to running -- otherwise a resume re-enters a failure kind that
-    # already hit the 3-strike stop (Item 5 N4). The refusal is the same
-    # ValueError shape as create_dispatch: no new row, no state flip,
-    # blocked tasks untouched (the gate fires before the first mutation).
-    from src import evolution as evo
-    run_id, pid = _make_failed_run(monkeypatch, tmp_path, shape="b")
-    before = _counts()
-    with db.db() as c:
-        for i in (1, 2, 3):
-            evo.record_failure(c, "部门执行", "派单轮次 failed",
-                               "前置任务 blocked %d" % i, evidence="run_id=%d" % (90 + i))
-        assert evo.should_stop(c, None, "部门执行", "派单轮次 failed") is True
-    try:
-        _resume(run_id)
-        raised = None
-    except ValueError as e:
-        raised = e
-    assert raised is not None and "已达 3 次" in str(raised)
-    assert _counts() == before
-    with db.db() as c:
-        row = c.execute("SELECT status FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
-    assert row["status"] == "failed"
-    st = _task_statuses(pid)
-    assert st[1] == ("技术方案与实现", "blocked", 2, 2)  # T2 NOT reset

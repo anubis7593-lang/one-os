@@ -754,45 +754,25 @@ def evolution_toggle(name:str,b:EvoToggle):
 @app.post('/api/evolution/e01/run',dependencies=[Depends(auth)])
 def evolution_e01_run():
     with db() as c: return evolution.run_audit(c)
-@app.get('/api/evolution/e01/latest',dependencies=[Depends(auth)])
-def evolution_e01_latest():
-    with db() as c: return evolution.latest_audit(c,'E01')
 @app.get('/api/evolution/e02/failures',dependencies=[Depends(auth)])
 def evolution_e02_failures():
     with db() as c: return {'failures':evolution.detect_failures(c)}
 class EvoFix(BaseModel): kind:str; target_id:int
-@app.post('/api/evolution/e02/fix',dependencies=[Depends(auth)])
-def evolution_e02_fix(b:EvoFix):
-    with db() as c:
-        try: return evolution.apply_fix(c,b.kind,b.target_id)
-        except ValueError as e: raise HTTPException(422,str(e)) from None
 @app.post('/api/evolution/e03/run',dependencies=[Depends(auth)])
 def evolution_e03_run():
     with db() as c: return evolution.process_stats(c)
-@app.get('/api/evolution/e03/latest',dependencies=[Depends(auth)])
-def evolution_e03_latest():
-    with db() as c: return evolution.latest_audit(c,'E03')
 @app.post('/api/evolution/e04/run',dependencies=[Depends(auth)])
 def evolution_e04_run():
     with db() as c: return evolution.compute_scores(c)
-@app.get('/api/evolution/e04/scores',dependencies=[Depends(auth)])
-def evolution_e04_scores():
-    with db() as c: return evolution.list_scores(c)
 class EvoSandbox(BaseModel): kind:Literal['pytest','script']='pytest'; code:str=Field(min_length=1,max_length=20000)
 @app.post('/api/evolution/e05/sandbox',dependencies=[Depends(auth)])
 def evolution_e05_sandbox(b:EvoSandbox):
     with db() as c:
         try: return evolution.run_sandbox(c,b.kind,b.code)
         except ValueError as e: raise HTTPException(422,str(e)) from None
-@app.get('/api/evolution/e05/runs',dependencies=[Depends(auth)])
-def evolution_e05_runs():
-    with db() as c: return evolution.list_sandbox_runs(c)
 @app.post('/api/evolution/e06/run',dependencies=[Depends(auth)])
 def evolution_e06_run():
     with db() as c: return evolution.cost_stats(c)
-@app.get('/api/evolution/e06/latest',dependencies=[Depends(auth)])
-def evolution_e06_latest():
-    with db() as c: return evolution.latest_audit(c,'E06')
 class EvoAccept(BaseModel): project_id:int; task_id:int
 @app.post('/api/evolution/e07/accept',dependencies=[Depends(auth)])
 def evolution_e07_accept(b:EvoAccept):
@@ -800,22 +780,6 @@ def evolution_e07_accept(b:EvoAccept):
         project(c,b.project_id)
         try: return evolution.accept(c,b.project_id,b.task_id)
         except ValueError as e: raise HTTPException(422,str(e)) from None
-@app.get('/api/evolution/e07/latest',dependencies=[Depends(auth)])
-def evolution_e07_latest(task_id:int=0):
-    with db() as c:
-        row=c.execute("SELECT * FROM evolution_audits WHERE engine='E07' ORDER BY id DESC LIMIT 1").fetchone()
-        if not row: return {'engine':'E07','audit':None}
-        d=dict(row)
-        try: d['summary']=json.loads(d['summary_json'] or '{}')
-        except Exception: d['summary']={}
-        try: d['findings']=json.loads(d['findings_json'] or '[]')
-        except Exception: d['findings']=[]
-        return {'engine':'E07','audit':d}
-@app.get('/api/evolution/e08/versions',dependencies=[Depends(auth)])
-def evolution_e08_versions(project_id:int=0):
-    with db() as c:
-        if project_id: project(c,project_id)
-        return evolution.list_versions(c,project_id) if project_id else {'project_id':0,'versions':[]}
 class EvoVersion(BaseModel): project_id:int; version:str; target_id:int; deploy_run_id:int; note:str=''
 @app.post('/api/evolution/e08/record',dependencies=[Depends(auth)])
 def evolution_e08_record(b:EvoVersion):
@@ -827,97 +791,11 @@ def evolution_e08_record(b:EvoVersion):
 
 # ---- route 08: E08 版本验证 / 最后好版本 / E02 故障记录 / E05 门禁与差分 / E07 部署后判定 / 规则版本库 ----
 class EvoVerify(BaseModel): version_id:int; evidence:str=''
-@app.post('/api/evolution/e08/verify',dependencies=[Depends(auth)])
-def evolution_e08_verify(b:EvoVerify):
-    with db() as c:
-        try: return evolution.mark_verified(c,b.version_id,b.evidence)
-        except ValueError as e: raise HTTPException(422,str(e)) from None
-@app.get('/api/evolution/e08/last-good',dependencies=[Depends(auth)])
-def evolution_e08_last_good(project_id:int=0):
-    with db() as c:
-        if project_id: project(c,project_id)
-        v,why=evolution.last_good_version(c,project_id)
-        return {'version':v,'reason':why}
-@app.post('/api/evolution/e02/sync-failures',dependencies=[Depends(auth)])
-def evolution_e02_sync_failures():
-    with db() as c: return evolution.sync_failures(c)
-@app.get('/api/evolution/e02/strikes',dependencies=[Depends(auth)])
-def evolution_e02_strikes(version:str,category:str,title:str):
-    with db() as c:
-        return {'strikes':evolution.failure_strikes(c,version,category,title),
-                'stop':evolution.should_stop(c,version,category,title)}
 class EvoGate(BaseModel): build_dir:str
-@app.post('/api/evolution/e05/regression-gate',dependencies=[Depends(auth)])
-def evolution_e05_gate(b:EvoGate):
-    with db() as c:
-        try: return evolution.run_regression_gate(c,b.build_dir)
-        except ValueError as e: raise HTTPException(422,str(e)) from None
 class EvoDiagnose(BaseModel): test_name:str; test_code:str; old_files:dict={}; new_files:dict={}
-@app.post('/api/evolution/e05/diagnose',dependencies=[Depends(auth)])
-def evolution_e05_diagnose(b:EvoDiagnose):
-    with db() as c:
-        try: return evolution.differential_diagnose(c,(b.test_name,b.test_code),b.old_files,b.new_files)
-        except ValueError as e: raise HTTPException(422,str(e)) from None
 class EvoPostDeploy(BaseModel): project_id:int; deploy_run_id:int; test_name:str=''; test_code:str=''; old_files:dict={}; new_files:dict={}; probe:bool=True
-@app.post('/api/evolution/e07/post-deploy-check',dependencies=[Depends(auth)])
-def evolution_e07_post_deploy(b:EvoPostDeploy):
-    with db() as c:
-        project(c,b.project_id)
-        repro=None
-        if b.test_name and b.test_code:
-            repro={'test_file':(b.test_name,b.test_code),'old_files':b.old_files,'new_files':b.new_files}
-        try: return evolution.post_deploy_check(c,b.project_id,b.deploy_run_id,repro,probe=b.probe)
-        except ValueError as e: raise HTTPException(422,str(e)) from None
 class EvoAutoRollback(BaseModel): project_id:int; deploy_run_id:int
-@app.post('/api/evolution/e07/auto-rollback',dependencies=[Depends(auth)])
-def evolution_e07_auto_rollback(b:EvoAutoRollback):
-    """Route 09: run the post-deploy check and, if it branches
-    rollback, execute the auto-rollback (guarded: verified target,
-    strikes < 3, backup exists; never silent)."""
-    with db() as c:
-        project(c,b.project_id)
-        try: return evolution.auto_post_deploy(c,b.project_id,b.deploy_run_id)
-        except ValueError as e: raise HTTPException(422,str(e)) from None
-@app.get('/api/evolution/e07/rollback-status',dependencies=[Depends(auth)])
-def evolution_e07_rollback_status(project_id:int=0,deploy_run_id:int=0):
-    """Route 09: the latest E07 audit for a deploy run (branch +
-    target + why) and the manifest check of the rollback target."""
-    with db() as c:
-        if project_id: project(c,project_id)
-        audit=evolution.latest_e07_audit_for_run(c,deploy_run_id) if deploy_run_id else None
-        out={'audit':audit}
-        if audit and (audit.get('summary') or {}).get('target'):
-            out['verify']=evolution.verify_rollback(c,project_id,deploy_run_id)
-        return out
 class EvoE02Schedule(BaseModel): project_id:int; base_url:str=''; interval_hours:int=6
-@app.post('/api/evolution/e02/schedule',dependencies=[Depends(auth)])
-def evolution_e02_schedule(b:EvoE02Schedule):
-    """Route 09: build the E02 sync n8n template and store it in
-    n8n_templates (verified=0: never run for real). No live workflow
-    is created here; the operator builds one from the template with
-    the existing POST /api/n8n/templates/{tid}/use. base_url defaults
-    to the public ONE-OS address."""
-    with db() as c:
-        project(c,b.project_id)
-        base=(b.base_url or '').rstrip('/') or 'https://192-204-25-118.sslip.io/one-os'
-        from . import n8n_client
-        wf=n8n_client.e02_sync_workflow(base,b.project_id,interval_hours=b.interval_hours)
-        tid=c.execute('INSERT INTO n8n_templates(name,description,source_workflow_id,definition_json,project_id) VALUES (?,?,?,?,?)',
-            (wf['name'],'E02 故障同步（每 %d 小时），门禁先行' % int(b.interval_hours),'',
-             json.dumps(wf,ensure_ascii=False),b.project_id)).lastrowid
-        return {'template_id':tid,'name':wf['name'],'interval_hours':int(b.interval_hours),'verified':0}
-@app.get('/api/evolution/e02/schedule',dependencies=[Depends(auth)])
-def evolution_e02_schedule_get(project_id:int=0):
-    """Route 09: this project's registered E02 sync templates."""
-    with db() as c:
-        if project_id:
-            project(c,project_id)
-            q='SELECT id,name,description,source_workflow_id,verified,verified_at,project_id,created FROM n8n_templates WHERE project_id=? AND name LIKE ? ORDER BY id DESC'
-            args=(project_id,'E02 故障同步%')
-        else:
-            q='SELECT id,name,description,source_workflow_id,verified,verified_at,project_id,created FROM n8n_templates WHERE name LIKE ? ORDER BY id DESC'
-            args=('E02 故障同步%',)
-        return {'templates':rows(c,q,args)}
 @app.get('/api/rules/{rule_id}/versions',dependencies=[Depends(auth)])
 def rule_versions(rule_id:int):
     with db() as c: return evolution.list_rule_versions(c,rule_id)

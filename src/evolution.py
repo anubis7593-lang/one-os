@@ -73,23 +73,55 @@ dispatch / review / deploy chain, not nominal):
 - post_deploy_check() only DECIDES the post-deploy branch (rollback /
   fix_forward / investigate_data / ok); executing a rollback is route 09.
 """
+
+
 import ast
+
+
 import hashlib
+
+
 import json
+
+
 import os
+
+
 import re
+
+
 import shutil
+
+
 import subprocess
+
+
 import sys
+
+
 import time
+
+
 import urllib.request
+
+
 import uuid
+
+
 from pathlib import Path
 
+
 from . import conflict
+
+
 from . import gateway
+
+
 from . import review
+
+
 from .db import DB, rows
+
 
 ENGINES = {
     "E01": {"name": "规则审计", "desc": "程序扫描规则/岗位/流程定义，检出死锁、冲突、空规则、重复规则；只读，绝不改规则。"},
@@ -102,78 +134,48 @@ ENGINES = {
     "E08": {"name": "版本升级", "desc": "版本号管理、变更记录、回滚点，与部署中心打通；每次升级留完整记录。路线 08：版本带文件 md5 清单 + 已验证标记，部署成功自动记版；回滚目标只认已验证版。"},
 }
 
-# E02: the ONLY fix kinds the engine may apply by itself. Anything
-# else is suggest-only, no matter how confident the diagnosis looks.
-E02_FIX_WHITELIST = {"release_stale_assignment"}
 
-# E05: modules a sandbox snippet may not import. Shallow AST guard
-# only (see module docstring); the workdir/timeout are the real fence.
-# NOTE (item 5, 2026-12-05): `os` is deliberately NOT banned (test
-# code legitimately uses os.path / os.environ), so the sandbox env
-# must not carry production paths -- see _sandbox_env(). There is NO
-# OS-level isolation (no Docker on this host): the sandbox runs as
-# the service user, so it is suitable ONLY for operator-trusted code
-# submitted through the authenticated API -- never as an
-# arbitrary-code execution service. The banned-name list below closes
-# the trivial one-line dynamic-access bypass (getattr(os, 'sys'+'tem')
-# ran a shell command as the service user in the item-5 probe); it
-# does NOT make AST filtering a security boundary (dunder traversal
-# etc. remain possible) -- the residual stands.
 E05_BANNED_MODULES = {
     "subprocess", "socket", "urllib", "requests", "http", "ftplib",
     "smtplib", "paramiko", "ctypes", "multiprocessing",
 }
+
+
 E05_BANNED_ATTRS = {"system", "popen", "exec", "eval", "__import__", "compile"}
-# Builtins whose only use in a snippet is dynamic access /
-# introspection. Banning them by name closes getattr-based guard
-# bypasses; ordinary test code (asserts, pytest) does not need them.
-# NOTE: the shipped regression-gate suite is NOT run through
-# _ast_guard (it runs pytest directly in _run_gate_pytest), so its
-# own getattr use is unaffected.
+
+
 E05_BANNED_NAMES = {"eval", "exec", "__import__", "compile",
                     "getattr", "setattr", "delattr",
                     "globals", "locals", "vars"}
+
+
 E05_TIMEOUT_S = 60
+
+
 E05_CODE_MAX = 20000
+
+
 E05_OUTPUT_MAX = 4000
 
-# Route 08: the regression gate runs the shipped gate suite against real
-# changed files in an isolated workdir. It is small and deterministic,
-# so it gets its own (longer) timeout; E05 arbitrary snippets stay at 60s.
+
 GATE_TIMEOUT_S = 180
+
+
 GATE_MAX_FILES = 200
 
-# Route 08: anti-loop strike limit. The same failure (same category +
-# title) failing 3 times means stop and change approach. Item 5
-# follow-up (2026-12-05): version was DROPPED from the key -- it used
-# to be (version, category, title) and every deploy reset the count
-# (v78 probe: runs 79/80/81/82/91 hook titles all strikes 0, each
-# recorded under its then-version). version/version_no are still
-# stamped on INSERT (first-seen release, informational only).
+
 FAILURE_STRIKE_LIMIT = 3
 
-# Route 08: the 9 fixed iteration_records section keys (same set as
-# iteration_seed). record_failure() fills them; never invent new keys.
-ITERATION_SECTION_KEYS = ("问题", "解决", "解决方案", "测试方法", "测试遇到的问题",
-                          "解决方法", "最后结果", "上线后问题", "上线后最后结果")
 
-# Route 08: the permanent regression gate registry. Each entry names a
-# shipped gate test file (under src/tests/) and the modules it covers;
-# the deploy gate only runs the suites whose covered modules intersect
-# the deployed files. The full development suites stay in the workspace
-# as evidence; the gate file header documents the mapping.
 REGRESSION_SUITE = (
     {"file": "test_regression_gate.py",
      "covers": ("review", "deploy", "maf", "dispatch")},
 )
 
-# E08: version strings look like v19, 2.0, v2.0.1 -- and, since route 08,
-# deploy-run versions (20261201-002414, the deploy_runs.version format).
+
 VERSION_RE = re.compile(r"^(v?\d+(\.\d+)*|\d{8}-\d{6})$")
 
-# E01: generic two-character Chinese words that prove nothing about
-# enforcement (they appear in almost every rule). A rule whose only
-# code hits are from this list does not count as enforced.
+
 E01_STOPWORDS = {
     "项目", "任务", "规则", "系统", "数据", "用户", "工作", "管理", "需要",
     "必须", "应当", "可以", "进行", "通过", "以及", "或者", "如果", "不要",
@@ -182,10 +184,6 @@ E01_STOPWORDS = {
     "标准", "记录", "完成", "执行", "使用", "提供", "支持", "包括", "根据",
     "其他", "相关", "重要", "主要", "首先", "然后", "同时", "但是", "并且",
 }
-
-
-def _now():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def _src_dir():
@@ -296,8 +294,6 @@ def _ledger_totals(entries):
     }
 
 
-# ---------------------------------------------------------------- settings
-
 def get_settings(c):
     """{engine_id: enabled bool} for all eight engines (default off)."""
     cur = {r["engine"]: bool(r["enabled"]) for r in rows(c, "SELECT engine,enabled FROM evolution_settings")}
@@ -370,8 +366,6 @@ def engines_status(c):
         })
     return {"engines": out}
 
-
-# ---------------------------------------------------------------- E01
 
 def _rule_terms(body):
     """Candidate enforcement terms from a rule body: CJK 2-char
@@ -562,8 +556,6 @@ def run_audit(c):
             "findings": findings, "seed": seed}
 
 
-# ---------------------------------------------------------------- E02
-
 def _diagnose(text):
     """Cause guess from failure evidence text. A guess, labelled as
     such in the output; the fix whitelist never depends on it."""
@@ -581,20 +573,6 @@ def _diagnose(text):
     if "404" in t or "422" in t or "not found" in t:
         return ("接口/参数错误", "核对接口与参数；不要重试同一错误请求。")
     return ("原因未明", "先读轮次/部署步骤证据再定性，不要猜。")
-
-
-def dispatch_failure_title(status):
-    """Canonical title for a failed dispatch round (E02, item 5).
-    Deliberately NO run number: the 3-strike anti-loop key is
-    (category, title), so a per-run title can never accumulate strikes
-    -- run 79/80/81 failed for the same cause and each read strikes=0.
-    (Item 5 follow-up: the key used to be (version, category, title)
-    and a deploy reset the count as well; version is now only a stamp.)
-    The run id stays in the record's evidence ("run_id=N"). The dispatch
-    hook and sync_failures MUST share this helper: their two different
-    title formats were the F5 bug (sync re-recorded every hook-recorded
-    failure as a new row)."""
-    return "派单轮次 %s" % (status or "failed")
 
 
 def detect_failures(c):
@@ -640,311 +618,6 @@ def detect_failures(c):
                     "fixable": True, "fix_kind": "release_stale_assignment"})
     return out
 
-
-def apply_fix(c, kind, target_id):
-    """Apply one whitelisted low-risk reversible fix. Anything else
-    raises: suggest-only, never auto-applied."""
-    require_enabled(c, "E02")
-    if kind not in E02_FIX_WHITELIST:
-        raise ValueError("该类问题只给建议，不自动修复（高风险）：%s" % kind)
-    if kind == "release_stale_assignment":
-        row = c.execute("SELECT a.*, d.status AS run_status FROM project_assignments a "
-                        "JOIN dispatch_runs d ON d.id=a.run_id "
-                        "WHERE a.id=? AND a.status='active'", (target_id,)).fetchone()
-        if not row:
-            raise ValueError("占用 #%d 不存在或已释放" % target_id)
-        if row["run_status"] not in ("done", "done_partial", "failed", "stopped_budget",
-                                     "cancelled", "interrupted"):
-            raise ValueError("轮次 #%d 仍在 %s，不能释放占用" % (row["run_id"], row["run_status"]))
-        c.execute("UPDATE project_assignments SET status='released', finished=CURRENT_TIMESTAMP WHERE id=?",
-                  (target_id,))
-        ev = {"assignment_id": target_id, "run_id": row["run_id"],
-              "run_status": row["run_status"], "model_id": row["model_id"]}
-        c.execute("INSERT INTO evolution_fixes(kind,target_type,target_id,diagnosis,action,risk,status,evidence_json) "
-                  "VALUES (?,?,?,?,?,?,?,?)",
-                  ("release_stale_assignment", "project_assignments", target_id, "占用泄漏",
-                   "释放僵尸占用", "low", "applied", json.dumps(ev, ensure_ascii=False)))
-        return {"fixed": True, "kind": kind, "target_id": target_id,
-                "action": "释放僵尸占用", "evidence": ev}
-
-
-def detect_orphaned_tasks(c, limit=50):
-    """Self-repair SEE: pending/ready tasks whose project run already
-    ended (or whose project never had a run). E02 detect_failures only
-    lists escalated/blocked tasks, so this whole class was invisible:
-    on 2026-12-05, 456 of 585 pending tasks belonged to runs already
-    failed/cancelled, and no engine ever surfaced them. Read-only
-    (SELECT only). The LATEST run per project decides: a project with
-    a live run is never orphaned, even if an older run failed.
-    Returns a list of dicts with a `reason` of 'run-terminal' or
-    'no-run'. The run-92 proof dispatch and the Area 2 resume
-    re-base are the repair tools for these; this function is the
-    detector, not the repair."""
-    out = []
-    for r in rows(c,
-                  "SELECT t.id AS task_id, t.project_id AS project_id, "
-                  "t.title AS title, t.status AS status, "
-                  "r.id AS run_id, r.status AS run_status "
-                  "FROM tasks t JOIN dispatch_runs r "
-                  "ON r.id = (SELECT MAX(id) FROM dispatch_runs "
-                  "WHERE project_id = t.project_id) "
-                  "WHERE t.status IN ('pending','ready') AND r.status IN "
-                  "('failed','stopped_budget','cancelled','interrupted','done_partial') "
-                  "ORDER BY t.id DESC LIMIT ?", (limit,)):
-        out.append({"task_id": r["task_id"], "project_id": r["project_id"],
-                    "title": r["title"], "status": r["status"],
-                    "run_id": r["run_id"], "run_status": r["run_status"],
-                    "reason": "run-terminal"})
-    # The limit caps the TOTAL, not each query: a second query that also
-    # took `limit` rows would silently return up to 2x the cap.
-    _remaining = max(0, (limit or 0) - len(out))
-    for r in rows(c,
-                  "SELECT t.id AS task_id, t.project_id AS project_id, "
-                  "t.title AS title, t.status AS status "
-                  "FROM tasks t WHERE t.status IN ('pending','ready') "
-                  "AND NOT EXISTS (SELECT 1 FROM dispatch_runs "
-                  "WHERE project_id = t.project_id) "
-                  "ORDER BY t.id DESC LIMIT ?", (_remaining,)):
-        out.append({"task_id": r["task_id"], "project_id": r["project_id"],
-                    "title": r["title"], "status": r["status"],
-                    "run_id": None, "run_status": None, "reason": "no-run"})
-    return out
-
-
-def _budget_file_for(c):
-    """The global budget file next to the connected database (same
-    layout as db.read_global_budget: DB.parent / one-budget.json).
-    Returns None when the connection has no file database. Reading the
-    budget from the passed connection (not the module-level DB path)
-    keeps platform_snapshot testable on a fixture database."""
-    try:
-        for row in c.execute("PRAGMA database_list"):
-            if row[1] == "main" and row[2]:
-                return Path(row[2]).parent / "one-budget.json"
-    except Exception:
-        pass
-    return None
-
-
-def _read_budget_snapshot(c):
-    """Global budget as {used, total, remaining, error}, parsed with the
-    same rules as db.read_global_budget (used/budget ints, error on a
-    bad shape instead of a silent default). Read-only."""
-    p = _budget_file_for(c)
-    if p is None:
-        return {"used": None, "total": None, "remaining": None,
-                "error": "无数据库文件路径"}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {"used": None, "total": None, "remaining": None,
-                "error": "预算文件缺失"}
-    except Exception as e:
-        return {"used": None, "total": None, "remaining": None,
-                "error": "预算文件损坏：%s" % e}
-    if not isinstance(data, dict):
-        return {"used": None, "total": None, "remaining": None,
-                "error": "预算文件顶层不是对象"}
-    try:
-        used = int(data.get("used", 0))
-        total = int(data.get("budget", 0))
-    except (TypeError, ValueError):
-        return {"used": None, "total": None, "remaining": None,
-                "error": "预算字段不合法"}
-    if total <= 0 or used < 0:
-        return {"used": None, "total": None, "remaining": None,
-                "error": "预算字段不合法"}
-    return {"used": used, "total": total, "remaining": total - used,
-            "error": None}
-
-
-# Item 6 pipeline (2026-12-05): the repair scope is ALL platform
-# modules, so the snapshot must name them all -- a module the model
-# cannot see is a module it cannot choose to repair. Paths are
-# relative to the service root (the parent of src/); the fused layer
-# lives there, the frontend under src/static/.
-PLATFORM_MODULES = [
-    ("dispatch", "src/dispatch.py"),
-    ("main", "src/main.py"),
-    ("codex_client", "src/codex_client.py"),
-    ("oneos_patch", "src/oneos_patch.py"),
-    ("maf", "src/maf.py"),
-    ("chat_router", "src/chat_router.py"),
-    ("db", "src/db.py"),
-    ("fused_switchboard", "fused/switchboard_fused.py"),
-    ("fused_gates", "fused/fused_gates.py"),
-    ("room4_enforce", "fused/room4_enforce.py"),
-    ("frontend", "src/static/app.js"),
-]
-
-
-def _module_versions(root):
-    """md5 (first 8 hex) + line count for every platform module, as
-    {key: {"md5": ..., "lines": ...}}. A missing file reads {"md5":
-    "?", "lines": None} -- the snapshot must never break because one
-    module is absent. Pure file reads, no writes."""
-    root = Path(root)
-    service_root = root.parent
-    out = {}
-    for key, rel in PLATFORM_MODULES:
-        try:
-            data = (service_root / rel).read_bytes()
-            out[key] = {"md5": hashlib.md5(data).hexdigest()[:8],
-                        "lines": data.count(b"\n") + 1}
-        except Exception:
-            out[key] = {"md5": "?", "lines": None}
-    return out
-
-
-def _rules_snapshot(c):
-    """The rules table (db.rules) as {total, enforced, descriptive}.
-    Rules are data, not files: a candidate does not rewrite them as a
-    code diff (rule versions are append-only, E08 snapshots them), but
-    the snapshot must still show the model what rules exist. Returns
-    None when the table (or its kind column) is unreadable -- the
-    snapshot must never break on an old database."""
-    try:
-        total = c.execute("SELECT COUNT(*) FROM rules").fetchone()[0]
-    except Exception:
-        return None
-    try:
-        by_kind = {r["kind"]: r["n"] for r in rows(
-            c, "SELECT kind, COUNT(*) n FROM rules GROUP BY kind")}
-    except Exception:
-        by_kind = {}
-    return {"total": total,
-            "enforced": by_kind.get("enforced", 0),
-            "descriptive": by_kind.get("descriptive", 0)}
-
-
-def platform_snapshot(c, code_root=None):
-    """Self-repair SEE: a read-only snapshot of live platform state,
-    generated at dispatch time from the LIVE database and staged into
-    the self-repair run's ref/ as platform-snapshot.txt (text) and
-    platform-snapshot.json (full dict). The model reads it first; it
-    is the eyes the user ordered (2026-12-05): runs, tasks, budget,
-    driver version, all module versions, rules counts, known defects.
-    SELECTs + file reads only -- no
-    INSERT/UPDATE/DELETE anywhere in this function, and the test
-    proves it by calling it on a read-only connection. Desensitized
-    by construction: counts, ids, statuses, truncated error text and
-    md5s only -- never keys, never .env contents, never full prompts.
-    Returns the dict; the rendered text is in snap["text"]."""
-    root = Path(code_root) if code_root else _src_dir()
-    snap = {"generated_at": _now(), "read_only": True}
-    try:
-        ver, ver_no = _current_release()
-    except Exception:
-        ver, ver_no = "?", None
-    snap["version"] = ver
-    snap["version_no"] = ver_no
-    try:
-        _dp = (root / "dispatch.py").read_bytes()
-        snap["dispatch_md5"] = hashlib.md5(_dp).hexdigest()[:8]
-        snap["dispatch_lines"] = _dp.count(b"\n") + 1
-    except Exception:
-        snap["dispatch_md5"] = "?"
-        snap["dispatch_lines"] = None
-    snap["modules"] = _module_versions(root)
-    snap["runs_by_status"] = {}
-    for r in rows(c, "SELECT status, COUNT(*) n FROM dispatch_runs GROUP BY status"):
-        snap["runs_by_status"][r["status"]] = r["n"]
-    snap["latest_failures"] = []
-    for r in rows(c, "SELECT id, project_id, status, used_tokens, error "
-                    "FROM dispatch_runs WHERE status IN "
-                    "('failed','stopped_budget','interrupted') "
-                    "ORDER BY id DESC LIMIT 5"):
-        snap["latest_failures"].append({
-            "run_id": r["id"], "project_id": r["project_id"],
-            "status": r["status"], "used_tokens": r["used_tokens"],
-            "error": (r["error"] or "")[:200]})
-    snap["tasks_by_status"] = {}
-    for r in rows(c, "SELECT status, COUNT(*) n FROM tasks GROUP BY status"):
-        snap["tasks_by_status"][r["status"]] = r["n"]
-    snap["orphaned_tasks"] = detect_orphaned_tasks(c, limit=50)
-    snap["orphaned_count"] = c.execute(
-        "SELECT COUNT(*) FROM tasks t JOIN dispatch_runs r "
-        "ON r.id = (SELECT MAX(id) FROM dispatch_runs "
-        "WHERE project_id = t.project_id) "
-        "WHERE t.status IN ('pending','ready') AND r.status IN "
-        "('failed','stopped_budget','cancelled','interrupted','done_partial')").fetchone()[0]
-    snap["orphaned_count"] += c.execute(
-        "SELECT COUNT(*) FROM tasks t WHERE t.status IN ('pending','ready') "
-        "AND NOT EXISTS (SELECT 1 FROM dispatch_runs "
-        "WHERE project_id = t.project_id)").fetchone()[0]
-    snap["budget"] = _read_budget_snapshot(c)
-    snap["rules"] = _rules_snapshot(c)
-    snap["known_defects"] = []
-    for r in rows(c, "SELECT id, version, title, kind, status FROM iteration_records "
-                    "WHERE status='failed' ORDER BY id DESC LIMIT 5"):
-        snap["known_defects"].append({"id": r["id"], "version": r["version"],
-                                      "title": r["title"], "kind": r["kind"]})
-    try:
-        snap["e02_failures"] = len(detect_failures(c))
-    except Exception:
-        snap["e02_failures"] = None
-    try:
-        snap["engines_on"] = [e for e, on in get_settings(c).items() if on]
-    except Exception:
-        snap["engines_on"] = []
-    snap["text"] = render_platform_snapshot(snap)
-    return snap
-
-
-def render_platform_snapshot(snap):
-    """Render a snapshot dict as the compact text block staged into
-    ref/platform-snapshot.txt and injected into the self-repair prompt.
-    Fixed shape; counts first, then the defect queue. The orphaned
-    list is capped at 10 examples in the text (the full 50 live in the
-    staged platform-snapshot.json, which the model reads on demand).
-    Never contains secrets (see platform_snapshot)."""
-    _runs = ", ".join("%s %d" % (k, v)
-                      for k, v in sorted((snap.get("runs_by_status") or {}).items()))
-    _tasks = ", ".join("%s %d" % (k, v)
-                       for k, v in sorted((snap.get("tasks_by_status") or {}).items()))
-    _b = snap.get("budget") or {}
-    _blines = ["【平台状态快照（只读，派单时生成，UTC %s）】" % snap.get("generated_at", "?"),
-               "驱动：%s dispatch.py %s（%s 行）" % (snap.get("version", "?"),
-                   snap.get("dispatch_md5", "?"), snap.get("dispatch_lines", "?")),
-               "轮次：%s（共 %d）" % (_runs or "无",
-                   sum((snap.get("runs_by_status") or {}).values())),
-               "任务：%s；其中孤儿 pending/ready %d（所属 run 已终态）" % (
-                   _tasks or "无", snap.get("orphaned_count", 0))]
-    _mods = snap.get("modules") or {}
-    if _mods:
-        _blines.append("模块（md5/行数）：%s" % "；".join(
-            "%s %s/%s" % (k, v.get("md5", "?"), v.get("lines", "?"))
-            for k, v in sorted(_mods.items())))
-    _r = snap.get("rules") or {}
-    if _r:
-        _blines.append("规则表：共 %s 条（enforced %s / descriptive %s）" % (
-            _r.get("total"), _r.get("enforced"), _r.get("descriptive")))
-    for _o in (snap.get("orphaned_tasks") or [])[:10]:
-        _blines.append("  孤儿 #%d 项目%d %s（run %s %s，%s）" % (
-            _o["task_id"], _o["project_id"], (_o["title"] or "")[:40],
-            _o["run_id"] if _o["run_id"] is not None else "无",
-            _o["run_status"] or "无 run", _o["reason"]))
-    if (snap.get("orphaned_count") or 0) > 10:
-        _blines.append("  ……孤儿共 %d 例，完整 50 例见 ref/platform-snapshot.json" % snap["orphaned_count"])
-    if _b.get("error"):
-        _blines.append("预算：读不到（%s）" % _b["error"])
-    else:
-        _blines.append("预算：已用 %s / %s，剩余 %s" % (_b.get("used"), _b.get("total"), _b.get("remaining")))
-    for _f in (snap.get("latest_failures") or []):
-        _blines.append("  失败轮次 #%d 项目%d %s 已用%d：%s" % (
-            _f["run_id"], _f["project_id"], _f["status"], _f["used_tokens"],
-            (_f["error"] or "")[:80]))
-    for _d in (snap.get("known_defects") or []):
-        _blines.append("  已知缺陷 #%d %s %s（%s）" % (
-            _d["id"], _d["version"], (_d["title"] or "")[:60], _d["kind"]))
-    _blines.append("E02 失败清单：%s 条（上限 100）；开启的引擎：%s" % (
-        snap.get("e02_failures"), "、".join(snap.get("engines_on") or []) or "无"))
-    _blines.append("修法：从上面的失败/孤儿任务/已知缺陷里只选一项，按自主改进任务的规矩修成候选代码 + 测试；"
-                   "预算、密钥、权限、急停、发布门禁不在修补范围内，动它们即本轮失败。")
-    return "\n".join(_blines)
-
-
-# ---------------------------------------------------------------- E03
 
 def process_stats(c):
     """E03: task duration / rejection / escalation rates by dept.
@@ -1014,8 +687,6 @@ def process_stats(c):
             "created": row["created"], "summary": summary, "by_dept": by_dept,
             "suggestions": suggestions}
 
-
-# ---------------------------------------------------------------- E04
 
 def compute_scores(c):
     """E04: capability scores from work records only (ledger +
@@ -1122,17 +793,6 @@ def compute_scores(c):
                         "ledger_calls": len(entries)}}
 
 
-def list_scores(c):
-    out = []
-    for r in rows(c, "SELECT * FROM evolution_scores ORDER BY score DESC, model_id, position"):
-        out.append({"model_id": r["model_id"], "position": r["position"], "dept": r["dept"],
-                    "score": r["score"], "status": "待考试验证" if r["score"] is None else "已评分",
-                    "basis": r["basis"], "updated": r["updated"]})
-    return {"scores": out}
-
-
-# ---------------------------------------------------------------- E06
-
 def cost_stats(c):
     """E06: token spend by project / model / post + budget alert
     lines. Suggest-only; never switches models (there is no price
@@ -1196,8 +856,6 @@ def cost_stats(c):
             "alerts": alerts, "suggestions": suggestions}
 
 
-# ---------------------------------------------------------------- E05
-
 def _ast_guard(code):
     """Shallow static guard: reject banned network/process modules and
     dangerous builtins. Documented as shallow: the real fence is the
@@ -1251,26 +909,6 @@ def _sandbox_root():
     return Path(DB).parent / "evolution-sandbox"
 
 
-# Self-repair locks (user order 2026-12-05, program item 6): the six
-# things a repair candidate must never touch. Enforced by code in
-# check_repair_locks, which run_regression_gate runs before any test
-# -- the lock is enforced by the gate, not by review convention.
-# Each rule is (name, pattern, mode, detail). mode 'value': the lines
-# matching the pattern must be byte-identical between base and new in
-# every file -- a value change, an addition, or a deletion is a
-# violation. mode 'no-new': no line matching the pattern may appear in
-# new unless the identical line already exists in base. The permission
-# table is the exception: it is a multi-line literal, so it is compared
-# as a block by _registry_block (a line pattern cannot see inside it).
-# Base lines are grandfathered: the locks block NEW damage, they do not re-litigate
-# shipped code. Known hole this does NOT close by itself:
-# create_dispatch auto-raises a project's budget to the run budget
-# (dispatch.py, the T8 hole: a resume script raised the cap 50,000 ->
-# 290,000 and burned 284,751) -- that line is shipped code, so a
-# candidate that REMOVES it passes the lock and goes to 柒's review;
-# a candidate that ADDS another budget write is blocked. Changing a
-# lock itself is a user-authorized change, never a candidate change
-# (and never a 柒-only change either).
 _REPAIR_LOCK_VALUE_RULES = [
     ("budget-cap",
      re.compile(r"^\s*(MAX_BUDGET_TOKENS|DEFAULT_BUDGET_TOKENS)\s*="),
@@ -1282,6 +920,8 @@ _REPAIR_LOCK_VALUE_RULES = [
      re.compile(r"if\s+not\s+authorized_by\s*:"),
      "发布授权门（deploy.py：无授权即停）不得改动、不得删除"),
 ]
+
+
 _REPAIR_LOCK_NONEW_RULES = [
     ("project-budget-write",
      re.compile(r"\b(UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+project_budgets\b"),
@@ -1420,24 +1060,6 @@ def run_sandbox(c, kind, code):
     d["summary"] = summary
     d["evidence"] = ev
     return d
-
-
-def list_sandbox_runs(c, limit=20):
-    out = []
-    for r in rows(c, "SELECT * FROM evolution_sandbox_runs ORDER BY id DESC LIMIT ?", (limit,)):
-        d = dict(r)
-        try:
-            d["summary"] = json.loads(d["summary_json"] or "{}")
-        except Exception:
-            d["summary"] = {}
-        try:
-            d["evidence"] = json.loads(d["evidence_json"] or "{}")
-        except Exception:
-            d["evidence"] = {}
-        out.append(d)
-    return {"runs": out}
-
-
 
 
 def _gate_fixture_dir():
@@ -1674,7 +1296,7 @@ def differential_diagnose(c, test_file, old_files, new_files):
     else:
         verdict = "inconclusive"
     return {"old": old, "new": new, "verdict": verdict, "evidence": evidence}
-# ---------------------------------------------------------------- E07
+
 
 def accept(c, project_id, task_id):
     """E07: independent acceptance of one deliverable. Reuses
@@ -1737,8 +1359,6 @@ def accept(c, project_id, task_id):
             "checks": checks,
             "evidence_used": (evidence or "")[:500]}
 
-
-# ---------------------------------------------------------------- E08
 
 def _manifest_for_dir(root, limit=GATE_MAX_FILES):
     """{relative path: md5} for every file under root (sorted, capped).
@@ -1827,31 +1447,6 @@ def record_version(c, project_id, version, target_id, deploy_run_id, note="",
     return dict(row)
 
 
-def mark_verified(c, version_id, evidence=""):
-    """Mark a recorded version verified (acceptance passed). Only a
-    version whose deploy run succeeded can be marked; the evidence is
-    appended to the note so the claim stays checkable. Item 5 (F10):
-    a version with NO file manifest cannot be marked verified -- an
-    empty manifest verifies vacuously (zero files to check) and would
-    otherwise become a rollback target no one can check."""
-    row = c.execute("SELECT * FROM evolution_versions WHERE id=?", (version_id,)).fetchone()
-    if not row:
-        raise ValueError("版本 #%d 不存在" % version_id)
-    run = c.execute("SELECT * FROM deploy_runs WHERE id=?", (row["deploy_run_id"],)).fetchone()
-    if not run or run["status"] != "success":
-        raise ValueError("版本 #%d 的部署运行未成功，不能标记已验证" % version_id)
-    try:
-        manifest = json.loads(row["manifest_json"] or "{}")
-    except Exception:
-        manifest = {}
-    if not manifest:
-        raise ValueError("版本 #%d 未记录文件清单，不能标记已验证（先补清单；空清单核对恒过，不能作回滚目标）" % version_id)
-    note = (row["note"] or "") + "\n[验证] %s" % (evidence or "验收通过")[:500]
-    c.execute("UPDATE evolution_versions SET verified=1, note=? WHERE id=?",
-              (note, version_id))
-    return dict(c.execute("SELECT * FROM evolution_versions WHERE id=?", (version_id,)).fetchone())
-
-
 def last_good_version(c, project_id):
     """The rollback target: the latest VERIFIED version of the project.
     Returns (row or None, reason). An unverified version is never
@@ -1906,18 +1501,7 @@ def record_deploy_version(c, run_id, src_root=None):
         return True, row
     except Exception as e:
         return False, "自动记版失败：%s" % e
-def list_versions(c, project_id):
-    out = []
-    for r in rows(c, "SELECT v.*, t.name AS target_name, t.slug AS target_slug, "
-                    "r2.status AS run_status FROM evolution_versions v "
-                    "LEFT JOIN deploy_targets t ON t.id=v.target_id "
-                    "LEFT JOIN deploy_runs r2 ON r2.id=v.deploy_run_id "
-                    "WHERE v.project_id=? ORDER BY v.id DESC LIMIT 100", (project_id,)):
-        out.append(dict(r))
-    return {"project_id": project_id, "versions": out}
 
-
-# ---------------------------------------------------------------- 故障记录（路线 08）
 
 def _failure_sections(problem, solution, evidence, strikes):
     """The 9 fixed iteration_records section keys, filled for an
@@ -2033,169 +1617,6 @@ def should_stop(c, version, category, title):
     return failure_strikes(c, version, category, title) >= FAILURE_STRIKE_LIMIT
 
 
-# The dispatch-run failure kinds the pre-dispatch gate watches. The
-# dispatch finish hook only records these two (dispatch.py); an
-# 'interrupted' run writes no strike row, so there is nothing to gate on.
-DISPATCH_FAILURE_STATUSES = ("failed", "stopped_budget")
-
-
-# v92 item 1: graded N4 allow. A dispatch whose instruction carries one
-# of these markers is an INDEPENDENT diagnosis/repair task (a new task,
-# not a retry of the original failed task) and is allowed through the
-# gate inside controlled budget/permissions. A plain retry of the same
-# failed task carries no marker and stays blocked. The markers are
-# checked on the instruction text by create_dispatch; resumes always
-# pass allow_diagnosis=False (a resume IS a retry by definition).
-DIAGNOSIS_MARKERS = ("[独立诊断]", "[维修]", "[根因诊断]")
-
-
-def is_diagnosis_instruction(instruction):
-    """True when the instruction marks an independent diagnosis/repair
-    task (new task, not a retry of the original failed task)."""
-    if not instruction:
-        return False
-    return any(m in instruction for m in DIAGNOSIS_MARKERS)
-
-
-def _ensure_fix_verifications(c):
-    c.execute("CREATE TABLE IF NOT EXISTS fix_verifications("
-              "id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL, "
-              "evidence TEXT DEFAULT '', verified_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_fix_verifications_record "
-              "ON fix_verifications(record_id)")
-
-
-def record_fix_verified(c, record_id, evidence=""):
-    """Record that the root cause behind iteration_records#record_id
-    has been independently verified as fixed (evidence = test output /
-    gate summary). Once recorded, the N4 gate stops blocking retries
-    of the original task -- the fix is verified, so the retry is no
-    longer a blind repeat. Callers: the candidate acceptance gate
-    (dispatch._run_candidate_acceptance_gate) when a self-repair
-    candidate passes and its instruction names the record. Never
-    deletes or edits the strike record itself."""
-    _ensure_fix_verifications(c)
-    c.execute("INSERT INTO fix_verifications(record_id, evidence) VALUES (?,?)",
-              (int(record_id), (evidence or "")[:2000]))
-    return c.execute("SELECT last_insert_rowid()").fetchone()[0]
-
-
-def is_fix_verified(c, record_id):
-    """True when a verified fix has been recorded for this strike record."""
-    try:
-        _ensure_fix_verifications(c)
-        row = c.execute("SELECT id FROM fix_verifications WHERE record_id=? LIMIT 1",
-                        (int(record_id),)).fetchone()
-        return bool(row)
-    except Exception:
-        return False
-
-
-def dispatch_stopped_reason(c, allow_diagnosis=False):
-    """Pre-dispatch anti-loop probe (N4, item 5 follow-up, 2026-12-05).
-    Returns the human-readable stop reason when a dispatch failure has
-    already hit the 3-strike limit, else None. Read-only: it never
-    writes a strike, a record or an event -- the refusal's audit row is
-    the 3-strike iteration record itself (it already says in plain
-    text "已达 3 次：停下换方案").
-    v92 item 1 (graded allow): when allow_diagnosis is True the
-    dispatch is an independent diagnosis/repair task, not a retry, so
-    the gate lets it through. A strike record whose root cause has an
-    independently verified fix (fix_verifications) also stops blocking
-    retries -- the fix is verified, the retry is no longer blind. The
-    strike counting and the 3-strike limit are unchanged."""
-    if allow_diagnosis:
-        return None
-    for status in DISPATCH_FAILURE_STATUSES:
-        title = dispatch_failure_title(status)
-        if should_stop(c, None, "部门执行", title):
-            row = c.execute(
-                "SELECT id FROM iteration_records WHERE category=? AND title=? "
-                "AND status='open' ORDER BY id DESC LIMIT 1",
-                ("部门执行", title)).fetchone()
-            if row and is_fix_verified(c, row["id"]):
-                continue
-            rec = ("记录 #%d" % row["id"]) if row else "（记录未找到）"
-            return ("同一派单失败已达 3 次（部门执行 / %s，%s）：停下换方案——"
-                    "先在 iteration_records 里处理该记录（标记已解决或改方案），再派单"
-                    % (title, rec))
-    return None
-
-
-def check_dispatch_allowed(c, allow_diagnosis=False):
-    """Pre-dispatch / pre-resume anti-loop gate (N4, item 5 follow-up).
-    Raises ValueError naming the 3-strike record when a dispatch
-    failure has hit the strike limit; returns None when clear.
-    v92 item 1: allow_diagnosis=True lets an independent
-    diagnosis/repair dispatch through (create_dispatch sets it from
-    the instruction markers); resumes always pass False.
-    Callers: dispatch.create_dispatch (before any project/run row is
-    created -- same shape as the emergency-stop gate, so the endpoint
-    maps the refusal to 422 and the chat path persists it as an
-    event + message row); Area 2's resume_dispatch MUST call this
-    before flipping a run back to running (that function does not
-    exist in v78 -- the wiring point is a merge-time one-liner, see
-    the Item 5 follow-up report; the helper's contract is pinned by
-    test_n4_* in test_item5_evolution_wiring.py).
-    A refused dispatch creates NO project/run row and NO orphan tasks
-    (same as a refused emergency-stop dispatch). It is NOT a silent
-    skip: the refusal is explicit three ways -- the 422 / error text
-    naming the record, the 3-strike iteration record itself (the audit
-    row, written when the 3rd strike landed), and on the chat path
-    main.py's existing ValueError handling (chat_jobs 'failed' row +
-    message + '聊天派单被拒：…' event row)."""
-    reason = dispatch_stopped_reason(c, allow_diagnosis=allow_diagnosis)
-    if reason is not None:
-        raise ValueError(reason)
-    return None
-
-
-def sync_failures(c, version=None, version_no=None):
-    """Sweep detect_failures() and record every failure not yet
-    recorded (signature kind#ref_id -> title). Returns
-    {recorded, already_known, stopped}. Manual trigger (endpoint);
-    the direct hooks in deploy.py / dispatch.py cover the live paths."""
-    if version is None or version_no is None:
-        version, version_no = _current_release()
-    recorded = already = 0
-    stopped = []
-    for f in detect_failures(c):
-        if f["kind"] == "dispatch_run":
-            # Same canonical title as the dispatch hook (F5): a sync
-            # must recognise the hook's row as already known, not
-            # re-record it under a different title.
-            title = dispatch_failure_title(f.get("status"))
-        else:
-            title = "%s #%d：%s" % ({"dispatch_run": "派单轮次", "task": "任务",
-                                     "deploy_run": "部署运行", "review_test": "自动化测试",
-                                     "stale_assignment": "占用泄漏"}.get(f["kind"], f["kind"]),
-                                    f["ref_id"], f["diagnosis"])
-        category = {"dispatch_run": "部门执行", "task": "部门执行",
-                    "deploy_run": "部署/上线", "review_test": "测试",
-                    "stale_assignment": "部门执行"}.get(f["kind"], "系统")
-        before = failure_strikes(c, version, category, title)
-        if before:
-            # Already recorded: a reconciliation sweep must NOT count
-            # as a new sighting. The old code called record_failure
-            # unconditionally, so every sync bumped strikes -- two
-            # syncs alone could push a failure to the 3-strike stop.
-            # (Item 5 / F5.) The stop list still reports records
-            # already at the limit.
-            already += 1
-            if before >= FAILURE_STRIKE_LIMIT:
-                stopped.append(title)
-            continue
-        res = record_failure(c, category, title, f["summary"],
-                             solution=f["suggestion"], evidence=f["evidence"],
-                             source="system", version=version, version_no=version_no)
-        recorded += 1
-        if res["stop"]:
-            stopped.append(title)
-    return {"recorded": recorded, "already_known": already, "stopped": stopped}
-
-
-# ---------------------------------------------------------------- 规则版本库（路线 08）
-
 def snapshot_rule(c, rule_id, changed_by="", reason="", supersedes_rule_id=None):
     """Snapshot a rule row's current body as a new version. Returns the
     version row. Any rule can be snapshotted; the main.py hook only
@@ -2256,8 +1677,6 @@ def rollback_rule(c, rule_id, version_no, changed_by=""):
     return {"rule_id": new_id, "restored_from_version": version_no,
             "restored_from_rule": rule_id}
 
-
-# ---------------------------------------------------------------- 部署后判定（路线 08）
 
 def post_deploy_check(c, project_id, deploy_run_id, reproduction=None,
                       probe=True, enforce_toggle=True):
@@ -2463,7 +1882,6 @@ def post_deploy_check(c, project_id, deploy_run_id, reproduction=None,
                    reason, evidence=gate["evidence"][:1000], source="system")
     return summary
 
-# ---------------------------------------------------------------- 路线 09：自动升级验证
 
 def _probe_get(url, timeout=10):
     """One read-only GET probe. Returns (ok, detail). Never raises."""
@@ -2565,8 +1983,6 @@ def run_post_deploy_probes(c, project_id, deploy_run_id, base_url=None, timeout=
     return {"ok": all(p["ok"] for p in probes), "probes": probes}
 
 
-# 复现测试：失败项前缀 → 其覆盖的 ONE-OS 模块（与门禁套件分组一致：
-# A review 路由、B deploy 扫描、C/D maf 移交与熔断、E dispatch 事实注入、F maf 结算）。
 _GATE_TEST_MODULES = {"a": ["review.py"], "b": ["deploy.py"],
                       "c": ["maf.py"], "d": ["maf.py"],
                       "e": ["dispatch.py"], "f": ["maf.py"]}

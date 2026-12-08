@@ -495,20 +495,9 @@ def create_dispatch(c, instruction, template=None, budget_tokens=DEFAULT_BUDGET_
     # 统一门禁：紧急停止期间不接受新派单（端点已把 ValueError 映射为 422）。
     if get_flag(c, 'emergency_stop') == '1':
         raise ValueError("紧急停止已启用，暂不接受新派单")
-    # Item 5 follow-up (N4, 2026-12-05): 3-strike anti-loop gate. The
-    # strike mechanism used to be write-only -- no caller anywhere in
-    # the running flow. A dispatch whose failure kind already hit 3
-    # strikes is refused BEFORE any project/run row is created (same
-    # shape as the emergency-stop gate above: the endpoint maps
-    # ValueError to 422; the chat path persists the refusal as an
-    # event + message row). Visibility contract + the resume wiring
-    # point are documented on evolution.check_dispatch_allowed.
-    from . import evolution as evo
-    # v92 item 1: graded N4 allow. An instruction carrying a diagnosis
-    # marker is an independent diagnosis/repair task (new task, not a
-    # retry) and passes the gate inside controlled budget/permissions;
-    # a plain retry carries no marker and stays blocked.
-    evo.check_dispatch_allowed(c, allow_diagnosis=evo.is_diagnosis_instruction(instruction))
+    # (The old N4 three-strikes gate was removed 2026-12-08: it counted every
+    # failed run under one generic title. engine/lessons handle repeats by
+    # failure signature within and across jobs.)
     if kind not in PROJECT_KINDS:
         raise ValueError("项目类型 kind 须为 formal 或 test：%s" % kind)
     # Area 2 (2026-12-05): store the project kind. A pre-migration DB
@@ -596,19 +585,6 @@ def resume_dispatch(c, run_id, instruction=None, budget_tokens=None,
     if gb["total"] and budget_tokens - used > gb["total"] - gb["used"]:
         raise ValueError("续跑还需 %d token，超出 ONE-OS 剩余预算 %d" % (
             budget_tokens - used, gb["total"] - gb["used"]))
-    # Union merge (2026-12-05, Area 2 hard requirement): the 3-strike
-    # anti-loop gate applies to resumes exactly as to fresh dispatches
-    # (evolution.check_dispatch_allowed, Item 5 N4). A run whose failure
-    # kind already hit 3 strikes is refused BEFORE any task reset or
-    # state flip, same ValueError shape as create_dispatch. Placed here
-    # -- the last check before the first mutation (instruction update),
-    # mirroring create_dispatch's gate-before-INSERT.
-    from . import evolution as evo
-    # v92 item 1: resumes are retries by definition -- never a
-    # diagnosis allow. A resume of the original failed task stays
-    # blocked until its strike record is resolved or its root-cause
-    # fix is independently verified (fix_verifications).
-    evo.check_dispatch_allowed(c, allow_diagnosis=False)
     if instruction is not None:
         instruction = instruction.strip()
         if not instruction:
