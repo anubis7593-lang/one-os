@@ -683,8 +683,8 @@ def run_dispatch(run_id):
     execution engine (src/engine.py); the old nine-step driver was removed
     on 2026-12-08. Assignments are released whatever happened."""
     try:
-        from . import engine
-        engine.run(run_id)
+        from . import chat_work
+        chat_work.run(run_id)
     finally:
         try:
             with db() as c:

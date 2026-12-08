@@ -21,6 +21,7 @@ requires explicit user authorization at step 7.
 import json, os, re, shutil, signal, socket, sqlite3, subprocess, sys, threading, time, zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import mkdtemp
 
 DEPLOY_ROOT = Path(os.getenv("ONE_DEPLOY_ROOT", "/root/one-os/deploys"))
 PORT_MIN, PORT_MAX = 18100, 18999
@@ -42,6 +43,15 @@ def public_url_from_local(local_url):
         return local_url
     pub = public_url_for_port(m.group(1))
     return pub if pub else local_url
+
+
+def deployed_url(evidence_json):
+    try:
+        evidence = json.loads(evidence_json or "{}")
+    except ValueError:
+        return ""
+    local_url = evidence.get("prod_url") if isinstance(evidence, dict) else None
+    return public_url_from_local(local_url) if isinstance(local_url, str) else ""
 
 
 def policy_allows(c, project_id, run_id=None):
@@ -364,6 +374,9 @@ class SubprocessRunner:
         return not self._pid_alive(pid)
 
     def start(self, name, workdir, command, port, log_path, env=None):
+        previous = self._load_registry().get(name)
+        if previous and previous.get("workdir") == workdir and previous.get("port") == port:
+            self.stop(name)
         argv = command if isinstance(command, list) else ["bash", "-c", command]
         run_env = dict(os.environ, PORT=str(port))
         if env:
@@ -739,6 +752,8 @@ def backup_step(target, workdir):
             return str(dest), "已备份 ONE-OS 代码：%s" % dest
         return str(dest), "无现有代码可备份"
     prod = Path(target["target_path"]) / "prod"
+    if dest.exists():
+        dest = Path(mkdtemp(prefix=ts + "-", dir=backups))
     if prod.exists() and any(prod.iterdir()):
         shutil.copytree(prod, dest / "prod")
         return str(dest), "已备份上一版本：%s" % dest
@@ -1108,16 +1123,21 @@ def create_target(c, project_id, kind, name, source_asset_id):
     raise DeployError("端口分配冲突重试 10 次仍失败，请稍后重试")
 
 
-def insert_run(c, target_id, authorized_by=""):
+def insert_run(c, target_id, authorized_by="", *, source_asset_id=None):
     """Insert a deploy_runs row. Returns (run_id, version). The caller
     must start the worker thread AFTER its transaction commits, or the
     thread may read the row before it is visible."""
     row = c.execute("SELECT * FROM deploy_targets WHERE id=?", (target_id,)).fetchone()
     if not row:
         raise DeployError("部署目标不存在")
+    if source_asset_id is not None and not c.execute(
+        "SELECT 1 FROM assets WHERE id=? AND project_id=?", (source_asset_id, row["project_id"])
+    ).fetchone():
+        raise DeployError("部署源文件不存在")
     version = time.strftime("%Y%m%d-%H%M%S")
-    rid = c.execute("INSERT INTO deploy_runs(target_id,project_id,version,status,authorized_by) VALUES (?,?,?,?,?)",
-                    (target_id, row["project_id"], version, "running", authorized_by)).lastrowid
+    rid = c.execute("INSERT INTO deploy_runs(target_id,project_id,version,status,authorized_by,source_asset_id) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (target_id, row["project_id"], version, "running", authorized_by, source_asset_id)).lastrowid
     return rid, version
 
 
@@ -1163,12 +1183,13 @@ def execute_run(run_id, resume_from=0, authorized_by=""):
             steps = json.loads(row["steps_json"] or "[]")
             evidence = json.loads(row["evidence_json"] or "{}")
         target = dict(target)
+        source_asset_id = row["source_asset_id"]
         workdir = Path(target["target_path"])
         workdir.mkdir(parents=True, exist_ok=True)
-        if target.get("source_asset_id"):
+        if source_asset_id or target.get("source_asset_id"):
             with dbmod.db() as db:
                 asset = db.execute("SELECT name,content FROM assets WHERE id=?",
-                           (target["source_asset_id"],)).fetchone()
+                           (source_asset_id or target["source_asset_id"],)).fetchone()
             if not asset:
                 raise DeployError("部署源文件不存在")
             src_dir = workdir / "source"
@@ -1193,7 +1214,7 @@ def execute_run(run_id, resume_from=0, authorized_by=""):
         return
     runner = get_runner()
     ctx = {"runner": runner, "staging_port": 0, "n8n": None,
-           "n8n_workflow_id": evidence.get("n8n_workflow_id")}
+           "n8n_workflow_id": evidence.get("n8n_workflow_id"), "source_asset_id": source_asset_id}
     lock = _locks.setdefault(target["id"], threading.Lock())
     with lock:
         with _sem:
@@ -1291,6 +1312,9 @@ def _execute(run_id, target, workdir, ctx, steps, evidence,
                             evidence=json.dumps(evidence, ensure_ascii=False)[:1000])
             return
     with dbmod.db() as db:
+        if ctx.get("source_asset_id"):
+            db.execute("UPDATE deploy_targets SET source_asset_id=? WHERE id=?",
+                       (ctx["source_asset_id"], target["id"]))
         if kind == "n8n_workflow" and evidence.get("n8n_workflow_id"):
             db.execute("UPDATE deploy_targets SET prev_workflow_id=? WHERE id=?",
                (evidence["n8n_workflow_id"], target["id"]))

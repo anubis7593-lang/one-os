@@ -81,7 +81,7 @@ def wrong_test(ws):
 
 def run_status(rid):
     with db.db() as c:
-        r = c.execute("SELECT status, error, used_tokens FROM dispatch_runs WHERE id=?", (rid,)).fetchone()
+        r = c.execute("SELECT status, error, used_tokens, deliver_url FROM dispatch_runs WHERE id=?", (rid,)).fetchone()
         steps = [dict(s) for s in c.execute("SELECT step, detail, status FROM dispatch_steps WHERE run_id=? ORDER BY id", (rid,))]
     return r, steps
 
@@ -275,6 +275,7 @@ def test_new_site_is_deployed_and_url_returned(env):
             c.execute("UPDATE deploy_runs SET status='success', evidence_json=? WHERE id=?",
                       (json.dumps({"prod_url": "http://127.0.0.1:18123/"}), drid))
     env["mp"].setattr(deploy, "execute_run", fake_exec)
+    env["mp"].setattr(deploy, "free_port", lambda exclude=(): 18123)
     env["mp"].setattr(deploy, "public_url_from_local", lambda u: u.replace("http://127.0.0.1:18123/", "https://example.test/p/"))
     def site(ws):
         (ws / "index.html").write_text("<h1>hi</h1>")
@@ -296,6 +297,209 @@ def test_new_project_without_entry_is_delivered_as_files(env):
     with db.db() as c:
         r = c.execute("SELECT status, deliver_url, error FROM dispatch_runs WHERE id=?", (env["rid"],)).fetchone()
     assert r["status"] == "done" and r["deliver_url"] == "" and "没有可部署的入口" in r["error"]
+
+
+@pytest.fixture
+def chat(env):
+    from src import main
+
+    run_dispatch = dispatch.run_dispatch
+    env["mp"].setattr(dispatch, "run_dispatch", lambda rid: None)
+    env["mp"].setattr(gateway, "enabled", lambda: False)
+    env["plan"]["target"] = "new"
+
+    def send(body, project_id=env["pid"]):
+        reply = main.chat_send(project_id, main.ChatSend(body=body))
+        assert reply["dispatched"], reply
+        return reply["run_id"]
+
+    send.run = run_dispatch
+    return send
+
+
+@pytest.mark.parametrize("policy", [False, True], ids=["manual-approval", "existing-policy"])
+def test_chat_revises_the_previous_site_at_its_original_url(env, chat, policy):
+    """先完成任务：做一个公司介绍网站并上线；随后用户说：把刚才网站的标题改成壹号科技 AI"""
+    from html.parser import HTMLParser
+    from urllib.parse import urlsplit
+
+    from src import chat_router, chat_work, evolution, main
+
+    class TitleParser(HTMLParser):
+        title = ""
+        in_title = False
+
+        def handle_starttag(self, tag, attrs):
+            self.in_title = tag == "title"
+
+        def handle_endtag(self, tag):
+            if tag == "title":
+                self.in_title = False
+
+        def handle_data(self, data):
+            if self.in_title:
+                self.title += data
+
+    class FileRunner:
+        def start(self, name, workdir, command, port, log_path):
+            self.stop(name)
+            services[name] = (port, Path(workdir))
+
+        def stop(self, name):
+            services.pop(name, None)
+
+    # Exercise the real deploy pipeline with an in-process HTTP boundary.
+    services = {}
+
+    def get(url, timeout=10):
+        path = urlsplit(url)
+        port = int(path.path.split("/")[2]) if path.hostname == "site.test" else path.port
+        site = next(workdir for bound_port, workdir in services.values() if bound_port == port)
+        return 200, (site / "index.html").read_text(encoding="utf-8")
+
+    def title_at(url):
+        parser = TitleParser()
+        parser.feed(get(url)[1])
+        return parser.title
+
+    mp = env["mp"]
+    ports = iter(range(18100, 18110))
+    mp.setattr(deploy, "free_port", lambda exclude=(): next(ports))
+    mp.setattr(deploy, "wait_port", lambda port, timeout: any(p == port for p, _ in services.values()))
+    mp.setattr(deploy, "get_runner", FileRunner)
+    mp.setattr(deploy, "http_get", get)
+    mp.setattr(evolution, "auto_post_deploy", lambda *args: None)
+    mp.setenv("ONE_PUBLIC_BASE", "https://site.test")
+    create = "做一个公司介绍网站并上线"
+    change = "把刚才网站的标题改成壹号科技 AI"
+    html = '<html><head><title>公司介绍</title><link href="site.css"></head><body>我们的团队</body></html>'
+    css = "body { color: navy; }"
+    first = chat(create)
+
+    def build(ws):
+        (ws / "index.html").write_text(html, encoding="utf-8")
+        (ws / "site.css").write_text(css, encoding="utf-8")
+
+    def edit_title(ws):
+        assert ws != engine.Job(first).ws
+        assert (ws / "index.html").read_text(encoding="utf-8") == html
+        assert (ws / "site.css").read_text(encoding="utf-8") == css
+        (ws / "index.html").write_text(html.replace("公司介绍", "壹号科技 AI"), encoding="utf-8")
+
+    fake_codex(env, [build, edit_title])
+    chat.run(first)
+    first_run, _ = run_status(first)
+    original_url = first_run["deliver_url"]
+    assert original_url == "https://site.test/deploy/18100/"
+    assert title_at(original_url) == "公司介绍"
+    previous = engine.Job(first)
+    if policy:
+        main.deploys_policy(previous.pid, main.DeployPolicy(auto_deploy=True))
+
+    env["plan"].update(revision_of=first, goal="修改现有网页的标题")
+    second = chat(change)
+    chat.run(second)
+    if not policy:
+        assert run_status(second)[0]["deliver_url"] == ""
+        assert title_at(original_url) == "公司介绍"
+        with db.db() as c:
+            pending = c.execute("SELECT id, status, authorized_by FROM deploy_runs ORDER BY id DESC").fetchone()
+            assert (pending["status"], pending["authorized_by"]) == ("awaiting_authorization", "")
+            assert chat_router.check_deliveries(c) == 2
+            assert chat_router.check_deliveries(c) == 0
+            notice = c.execute("SELECT body FROM messages ORDER BY id DESC").fetchone()["body"]
+        assert "授权部署记录 #%d" % pending["id"] in notice
+
+        class InlineThread:
+            def __init__(self, target, args, daemon):
+                self.target, self.args = target, args
+
+            def start(self):
+                self.target(*self.args)
+
+        with mp.context() as patch:
+            patch.setattr(main.threading, "Thread", InlineThread)
+            main.deploys_authorize(previous.pid, pending["id"])
+        followup = chat("再改一下刚才网站的介绍")
+        latest = chat_work.recent_tasks(followup)[0]
+        assert latest["run_id"] == second
+        assert latest["url"] == original_url and "成品已完成并上线" in latest["result"]
+        with db.db() as c:
+            assert chat_router.check_deliveries(c) == 1
+            assert chat_router.check_deliveries(c) == 0
+            delivery = c.execute("SELECT body FROM messages ORDER BY id DESC").fetchone()["body"]
+        assert original_url in delivery
+    second_run, _ = run_status(second)
+    assert second_run["status"] == "done" and second_run["deliver_url"] == original_url
+    assert title_at(original_url) == "壹号科技 AI"
+    assert (previous.ws / "index.html").read_text(encoding="utf-8") == html
+    revised = engine.Job(second)
+    assert (revised.ws / "site.css").read_text(encoding="utf-8") == css
+    assert engine._changed_files(revised.ws, revised.state["baseline_commit"]) == [("M", "index.html")]
+    with db.db() as c:
+        targets = c.execute("SELECT id, target_path FROM deploy_targets").fetchall()
+        deployments = c.execute("SELECT target_id, status, steps_json FROM deploy_runs ORDER BY id").fetchall()
+    assert len(targets) == 1
+    assert [(d["target_id"], d["status"]) for d in deployments] == [(targets[0]["id"], "success")] * 2
+    assert [step["step"] for step in json.loads(deployments[-1]["steps_json"])] == deploy.STEPS
+    original_html = (Path(targets[0]["target_path"]) / "prod" / "index.html").read_text(encoding="utf-8")
+    assert original_html == html.replace("公司介绍", "壹号科技 AI")
+    prompt = next(prompt for _, prompt in env["calls"]["ask"] if change in prompt)
+    for value in (str(first), create, "成品已完成并上线", original_url):
+        assert value in prompt
+
+
+def test_chat_without_finished_tasks_keeps_original_plan_and_empty_workspace(env, chat):
+    """对话中没有任何已结束任务，用户说：帮我写一个待办事项小程序"""
+    request = "帮我写一个待办事项小程序"
+    chat("先做一个还在执行的网站")
+    run_id = chat(request)
+    expected = dict(env["plan"], examples=[], size="medium")
+
+    def build(ws):
+        assert {p.name for p in ws.iterdir()} == {".git", ".gitignore", ".ignore"}
+        (ws / "todo.txt").write_text("todo", encoding="utf-8")
+
+    fake_codex(env, [build])
+    chat.run(run_id)
+    assert env["calls"]["ask"][0][1] == engine.PLAN_PROMPT.format(instruction=request)
+    assert engine.Job(run_id).state["plan"] == expected
+    assert run_status(run_id)[0]["status"] == "done"
+
+
+def test_chat_planning_limits_history_and_keeps_unrelated_workspaces_empty(env, chat):
+    history = [chat(body) for body in ("做最早的项目", "做第二个项目", "做可修改的项目", "做仍在执行的项目")]
+    with db.db() as c:
+        other_chat = c.execute("INSERT INTO projects(name, goal) VALUES ('其他对话', '')").lastrowid
+    unrelated = chat("做其他对话的任务", other_chat)
+    previous = engine.Job(history[2])
+    engine.prepare_workspace(previous, env["plan"])
+    (previous.ws / "previous.txt").write_text("old", encoding="utf-8")
+    with db.db() as c:
+        for run_id in (*history[:3], unrelated):
+            c.execute("UPDATE dispatch_runs SET status='done', finished=CURRENT_TIMESTAMP WHERE id=?", (run_id,))
+        c.execute("UPDATE tasks SET result=NULL WHERE id=?", (previous.tid,))
+        c.execute("UPDATE dispatch_runs SET deliver_url=NULL, error=NULL WHERE id=?", (previous.run_id,))
+        c.execute("UPDATE dispatch_runs SET instruction='' WHERE id=?", (previous.run_id,))
+        c.execute("UPDATE chat_jobs SET user_body='' WHERE run_id=?", (previous.run_id,))
+        c.execute("INSERT INTO chat_jobs(project_id, user_body, status) VALUES (?, '', 'delivered')", (env["pid"],))
+    run_id = chat("做一个全新的项目")
+    env["plan"]["revision_of"] = None
+
+    def build(ws):
+        assert {p.name for p in ws.iterdir()} == {".git", ".gitignore", ".ignore"}
+        (ws / "new.txt").write_text("new", encoding="utf-8")
+
+    fake_codex(env, [build])
+    chat.run(run_id)
+    prompt = env["calls"]["ask"][0][1]
+    start = prompt.index("[", prompt.index("同一对话最近已结束的任务"))
+    items, _ = json.JSONDecoder().raw_decode(prompt[start:])
+    assert [item["run_id"] for item in items] == [None, previous.run_id, history[1]]
+    assert items[0] == {"run_id": None, "goal": "", "result": "", "url": ""}
+    assert items[1] == {"run_id": previous.run_id, "goal": "", "result": "", "url": ""}
+    assert items[2]["goal"] == "做第二个项目"
+    assert run_status(run_id)[0]["status"] == "done"
 
 
 def test_examples_must_become_tests(env):

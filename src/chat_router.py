@@ -470,15 +470,38 @@ TERMINAL_RUN = tuple(_RUN_RESULTS)
 
 def check_deliveries(c):
     """把已完结的聊天派单的交付回帖写回同一对话。返回写了几条。
-    只处理 status='dispatched' 且有 run_id 的行；run 完结后按结果写
-    一条交付消息并把行记 delivered/failed。幂等：同一行只写一次。"""
+    修订任务等待部署授权时先提示，部署结束后再发最终结果。"""
+    from . import deploy
     from .db import rows
-    jobs = rows(c, "SELECT * FROM chat_jobs WHERE status='dispatched' AND run_id IS NOT NULL")
+    jobs = rows(c, "SELECT * FROM chat_jobs WHERE status IN ('dispatched','awaiting_deploy') AND run_id IS NOT NULL")
     n = 0
     for job in jobs:
         run = c.execute("SELECT * FROM dispatch_runs WHERE id=?", (job["run_id"],)).fetchone()
         if not run or run["status"] not in TERMINAL_RUN:
             continue
+        url = run["deliver_url"]
+        deployment_detail = ""
+        if job["revision_deploy_run_id"] and not url:
+            deployment = c.execute("SELECT * FROM deploy_runs WHERE id=?",
+                                   (job["revision_deploy_run_id"],)).fetchone()
+            if deployment and deployment["status"] == "awaiting_authorization":
+                if job["status"] == "dispatched":
+                    body = ("成品修改已通过验收。请在项目 #%d 的部署中心授权部署记录 #%d，授权后会更新原网址。"
+                            % (deployment["project_id"], deployment["id"]))
+                    c.execute("INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)",
+                              (job["project_id"], "assistant", body, "中央总机"))
+                    c.execute("UPDATE chat_jobs SET status='awaiting_deploy' WHERE id=?", (job["id"],))
+                    n += 1
+                continue
+            if deployment and deployment["status"] in ("running", "awaiting_verification"):
+                continue
+            if deployment and deployment["status"] == "success":
+                url = deploy.deployed_url(deployment["evidence_json"])
+            deployment_detail = "" if url else "原站点更新未通过部署流程，请查看部署记录 #%d。" % job["revision_deploy_run_id"]
+            c.execute("UPDATE dispatch_runs SET deliver_url=?, error=? WHERE id=?", (url, deployment_detail, run["id"]))
+            result = "成品已完成并上线：%s" % url if url else deployment_detail
+            c.execute("UPDATE tasks SET result=? WHERE id=(SELECT MIN(id) FROM tasks WHERE project_id=?)",
+                      (result, run["project_id"]))
         ok = run["status"] in ("done", "done_partial")
         echo = (job["user_body"] or "").strip()
         if len(echo) > 120:
@@ -488,8 +511,10 @@ def check_deliveries(c):
             lines.append("任务完成了：%s" % echo)
         else:
             lines.append("任务没能完成（%s）：%s" % (run["status"], echo))
-        if run["deliver_url"]:
-            lines.append("交付链接：%s" % run["deliver_url"])
+        if url:
+            lines.append("交付链接：%s" % url)
+        elif deployment_detail:
+            lines.append(deployment_detail)
         else:
             lines.append("交付：见“任务调度” run #%d（没有可用的交付链接）。" % run["id"])
         if run["status"] == "done":

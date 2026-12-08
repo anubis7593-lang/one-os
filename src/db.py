@@ -76,6 +76,8 @@ CREATE INDEX IF NOT EXISTS idx_agl_run ON automation_gate_log(run_no);
 CREATE TABLE IF NOT EXISTS posts(post_no TEXT PRIMARY KEY,dept TEXT NOT NULL,position TEXT NOT NULL,reports_to_post TEXT DEFAULT '',created TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(dept,position));
 CREATE TABLE IF NOT EXISTS post_profiles(post_no TEXT PRIMARY KEY REFERENCES posts(post_no),required_labels TEXT NOT NULL DEFAULT '[]',responsibilities TEXT NOT NULL DEFAULT '',review_scope TEXT NOT NULL DEFAULT '无',created TEXT DEFAULT CURRENT_TIMESTAMP,updated TEXT DEFAULT CURRENT_TIMESTAMP);
 ''')
+        if "source_asset_id" not in [r[1] for r in c.execute("PRAGMA table_info(deploy_runs)")]:
+            c.execute("ALTER TABLE deploy_runs ADD COLUMN source_asset_id INTEGER REFERENCES assets(id)")
         if not c.execute('SELECT 1 FROM rules').fetchone():
             # 注意：这里只插 body，不插 kind——kind 列由下面“路线 03”迁移幂等加上
             # （DEFAULT 'enforced'）。旧写法 INSERT (body,kind) 在全新空库上会失败，
@@ -216,6 +218,8 @@ CREATE TABLE IF NOT EXISTS post_profiles(post_no TEXT PRIMARY KEY REFERENCES pos
             run_id INTEGER DEFAULT NULL,
             status TEXT NOT NULL DEFAULT 'dispatched',
             created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        if "revision_deploy_run_id" not in [r[1] for r in c.execute("PRAGMA table_info(chat_jobs)")]:
+            c.execute("ALTER TABLE chat_jobs ADD COLUMN revision_deploy_run_id INTEGER REFERENCES deploy_runs(id)")
         # 路线 08（自主进化基础）：evolution_versions 文件清单 + 已验证标记；
         # rule_versions 规则版本库（enforced 规则进版本、可回滚）。全部幂等。
         _evcols = [r[1] for r in c.execute("PRAGMA table_info(evolution_versions)")]
