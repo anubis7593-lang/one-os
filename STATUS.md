@@ -76,12 +76,12 @@ python3 -c "import sqlite3;c=sqlite3.connect('file:/root/one-os/data/one.db?mode
 cd /root/inst-v102 && tools/release_prod.sh            # 普通发布
 cd /root/inst-v102 && tools/release_prod.sh "原因"     # 补丁碰到 src/guard.py 列出的受保护文件时
 ```
-`tools/make_prod_patch.sh` 生成“生产 → HEAD”的精确补丁（含删除）；发布门会：确认没有在跑的任务 → 在生产副本上打补丁跑全量测试（不能有新失败）→ 备份 → 独立进程替换文件、重启、健康检查 → 不健康自动回滚。受保护文件：`fused/room4_enforce.py`、`fused/fused_gates.py`、`.env`、`src/guard.py`、`src/release.py`、`src/autonomy.py`、`src/gateway.py`、`src/evolution.py`。
+`tools/make_prod_patch.sh` 生成“生产 → HEAD”的精确补丁（含删除）；注意：检查补丁的是仓库里的 `src/release.py` 本身，补丁改发布门时会被受保护文件规则拦下，必须 operator 发布并写原因；发布门会：确认没有在跑的任务 → 在生产副本上打补丁跑全量测试（不能有新失败）→ 备份 → 独立进程替换文件、重启、健康检查 → 不健康自动回滚。受保护文件：`fused/room4_enforce.py`、`fused/fused_gates.py`、`.env`、`src/guard.py`、`src/release.py`、`src/autonomy.py`、`src/gateway.py`、`src/evolution.py`。
 
 ### 1号自己发布后要做的事（很重要）
 
 1号在生产上改自己时会**自动发布**，改动不在 git 里。每次它发布后执行：
-`cd /root/inst-v102 && tools/merge_self_release.sh <run号>`（应用它的 candidate.patch、跑全量测试、提交），再 `git push`。
+`cd /root/inst-v102 && tools/merge_self_release.sh <run号>`，再 `git push`。脚本只合并发布门结果为 released 的补丁（被拒绝/回滚的不合并），全量测试失败会自动撤销，只提交补丁本身的文件。
 **不同步就发布，会把 1号的改动覆盖掉。** 不要用 `sync_from_prod.sh`（会冲掉 git 里尚未发布的改动）。
 
 ---
