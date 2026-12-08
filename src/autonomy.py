@@ -89,6 +89,11 @@ def on_engine_failure(run_id, instruction, exc, tb_text):
     if SELF_REPAIR_MARK in (instruction or "") or not is_system_bug(exc):
         return None
     sig = error_signature(exc, tb_text)
+    try:
+        from . import lessons
+        lessons.record_bug(run_id, sig)
+    except Exception:
+        pass
     with db() as c:
         recent = c.execute(
             "SELECT instruction FROM dispatch_runs WHERE template='自主执行' AND instruction LIKE ? "
@@ -185,8 +190,58 @@ def resume_interrupted():
     return resumed
 
 
+# ------------------------------------------------------------ release watchdog
+
+ROLLBACK_AFTER_BUGS = int(os.getenv("ONE_ROLLBACK_AFTER_BUGS", "2"))
+
+
+def _release_log():
+    p = _root() / "data" / "releases.jsonl"   # same file release.py appends to
+    try:
+        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    except Exception:
+        return []
+
+
+def _release_ts(rec):
+    """'20261208-142604' -> '2026-12-08 14:26:04' (server clock is UTC)."""
+    a = rec["at"]
+    return "%s-%s-%s %s:%s:%s" % (a[0:4], a[4:6], a[6:8], a[9:11], a[11:13], a[13:15])
+
+
+def check_release_health():
+    """If the newest release is followed by >= ROLLBACK_AFTER_BUGS runs that hit
+    bugs in ONE-OS's own code and NO run has succeeded since, restore the
+    pre-release backup. A broken engine cannot repair itself (the repair job
+    would run on the same broken engine), so this is the last line of defence."""
+    from . import lessons, release
+    log = _release_log()
+    # A release record: has a backup and was launched (the queue path writes no
+    # status because it does not wait for the helper).
+    rel = next((r for r in reversed(log) if r.get("backup") and r.get("unit") and r.get("files")
+                and r.get("status") not in ("auto_rollback", "rolled_back", "rollback_unhealthy", "staged")), None)
+    if not rel:
+        return None
+    if any(r.get("status") == "auto_rollback" and r.get("of") == rel["at"] for r in log):
+        return None
+    ts = _release_ts(rel)
+    n, sigs = lessons.bugs_since(ts)
+    if n < ROLLBACK_AFTER_BUGS:
+        return None
+    with db() as c:
+        ok = c.execute("SELECT COUNT(*) FROM dispatch_runs WHERE template='自主执行' AND status='done' "
+                       "AND finished >= ?", (ts,)).fetchone()[0]
+    if ok:
+        return None
+    return release.rollback(rel, reason="%d runs hit bugs after release %s, none succeeded: %s" % (n, rel["at"], ", ".join(sigs)[:300]))
+
+
 def tick():
     out = {}
+    try:
+        out["rollback"] = check_release_health()
+    except Exception as e:
+        out["rollback_error"] = str(e)
     try:
         out["resumed"] = resume_interrupted()
     except Exception as e:

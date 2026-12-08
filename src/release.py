@@ -252,3 +252,51 @@ if __name__ == "__main__":
     except ReleaseError as e:
         print("发布被拒绝：%s" % e)
         sys.exit(2)
+
+
+def rollback(rec, reason="", wait=True, launch=True):
+    """Restore the files a release changed from its backup tar, restart, check
+    health. Used by the autonomy watchdog when a release broke the engine."""
+    import shlex
+    root = _root()
+    if str(root) != "/root/one-os" and not os.getenv("ONE_OS_RESTART_CMD"):
+        raise ReleaseError("实例未设置 ONE_OS_RESTART_CMD，拒绝回滚（默认命令会重启生产服务）")
+    workdir = Path(rec.get("workdir") or (root / "releases" / _now())) / ("rollback-" + _now())
+    workdir.mkdir(parents=True, exist_ok=True)
+    result_file = workdir / "result.json"
+    restart_cmd = os.getenv("ONE_OS_RESTART_CMD", "systemctl restart one-os")
+    health_url = os.getenv("ONE_OS_HEALTH_URL", "http://127.0.0.1:8088/")
+    tar_path = rec["backup"]
+    restore = []
+    for st, p in rec["files"]:
+        q = shlex.quote
+        restore.append("if tar -tzf %s %s >/dev/null 2>&1; then tar -xzf %s -C %s %s; else rm -f %s; fi"
+                       % (q(tar_path), q(p), q(tar_path), q(str(root)), q(p), q(str(root / p))))
+    script = ("#!/bin/bash\nset -u\nRESULT=%s\n"
+              "health() {\n  for i in $(seq 1 30); do\n    code=$(curl -s -o /dev/null -w '%%{http_code}' --max-time 3 %s || true)\n"
+              "    [ \"$code\" = \"200\" ] && return 0\n    sleep 1\n  done\n  return 1\n}\nsleep 1\n%s\n%s\n"
+              "if health; then echo '{\"status\":\"rolled_back\",\"health\":200}' > \"$RESULT\"; else "
+              "echo '{\"status\":\"rollback_unhealthy\"}' > \"$RESULT\"; fi\n"
+              % (shlex.quote(str(result_file)), shlex.quote(health_url), "\n".join(restore), restart_cmd))
+    helper = workdir / "rollback.sh"
+    helper.write_text(script, encoding="utf-8")
+    helper.chmod(0o700)
+    record = {"at": _now(), "status": "auto_rollback", "of": rec["at"], "reason": reason, "backup": tar_path,
+              "files": rec["files"], "workdir": str(workdir)}
+    if launch:
+        unit = "one-os-rollback-%s" % _now()
+        rc, out = engine._sh(["systemd-run", "--unit", unit, "--collect", "/bin/bash", str(helper)], str(workdir))
+        if rc != 0:
+            raise ReleaseError("回滚助手启动失败：%s" % out[-500:])
+        record["unit"] = unit
+        if wait:
+            deadline = time.time() + 180
+            while time.time() < deadline and not result_file.exists():
+                time.sleep(2)
+            try:
+                record["result"] = json.loads(result_file.read_text())
+            except Exception:
+                record["result"] = {"status": "unknown"}
+    with open(root / "data" / "releases.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record

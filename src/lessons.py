@@ -56,6 +56,26 @@ def _ensure(c):
     c.execute(JOBS_SCHEMA)
 
 
+BUGS_SCHEMA = """CREATE TABLE IF NOT EXISTS engine_bugs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, signature TEXT,
+  at TEXT DEFAULT CURRENT_TIMESTAMP)"""
+
+
+def record_bug(run_id, signature):
+    """An unexpected exception inside ONE-OS's own code during a run."""
+    with db() as c:
+        c.execute(BUGS_SCHEMA)
+        c.execute("INSERT INTO engine_bugs(run_id,signature) VALUES (?,?)", (run_id, signature))
+
+
+def bugs_since(ts):
+    """(distinct failing runs, signatures) recorded at or after ts ('YYYY-MM-DD HH:MM:SS' UTC)."""
+    with db() as c:
+        c.execute(BUGS_SCHEMA)
+        rows = c.execute("SELECT run_id, signature FROM engine_bugs WHERE at >= ?", (ts,)).fetchall()
+    return len({r["run_id"] for r in rows}), sorted({r["signature"] for r in rows})
+
+
 def record_job(run_id, target, size, status, rounds, tokens, models):
     with db() as c:
         _ensure(c)

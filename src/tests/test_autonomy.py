@@ -133,3 +133,81 @@ def test_all_models_down_pauses_job_for_auto_resume(env):
     engine.run(env["rid"])
     r, _ = run_status(env["rid"])
     assert r["status"] == "interrupted" and "稍后自动续跑" in r["error"]
+
+
+# ---- release watchdog: a broken release is rolled back by the system itself ----
+import http.server, subprocess, tarfile, time as _time, sys as _sys
+from src import lessons
+
+
+def _live_with_release(tmp_path, monkeypatch, bugs, done=0):
+    root = tmp_path / "live"
+    (root / "src").mkdir(parents=True); (root / "data").mkdir()
+    (root / "src" / "engine.py").write_text("OLD = 1\n")
+    tar_path = tmp_path / "backup.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        tf.add(root / "src" / "engine.py", arcname="src/engine.py")
+    (root / "src" / "engine.py").write_text("BROKEN = 1\n")          # what the bad release installed
+    (root / "src" / "newfile.py").write_text("X = 1\n")              # a file the release added
+    at = _time.strftime("%Y%m%d-%H%M%S", _time.gmtime(_time.time() - 600))
+    rec = {"at": at, "patch": "p", "backup": str(tar_path), "unit": "u", "tests": "t", "workdir": str(tmp_path / "rel"),
+           "files": [["M", "src/engine.py"], ["A", "src/newfile.py"]]}
+    (root / "data" / "releases.jsonl").write_text(json.dumps(rec) + "\n")
+    monkeypatch.setenv("ONE_OS_ROOT", str(root))
+    monkeypatch.setenv("ONE_OS_RESTART_CMD", "true")
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers()
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    import threading as th; th.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ONE_OS_HEALTH_URL", "http://127.0.0.1:%d/" % srv.server_port)
+    for i in range(bugs):
+        lessons.record_bug(100 + i, "NameError@engine.py:verify")
+    if done:
+        with db.db() as c:
+            c.execute("INSERT INTO projects(name,goal) VALUES ('p','g')")
+            c.execute("INSERT INTO dispatch_runs(project_id,instruction,template,status,budget_tokens,finished) "
+                      "VALUES (1,'x','自主执行','done',1000,CURRENT_TIMESTAMP)")
+    return root, rec
+
+
+def _run_rollback_inline(monkeypatch):
+    # run the helper directly instead of via systemd-run
+    orig = engine._sh
+    def fake_sh(cmd, cwd, timeout=120, env=None):
+        if cmd and cmd[0] == "systemd-run":
+            subprocess.run(["/bin/bash", cmd[-1]], timeout=60)
+            return 0, ""
+        return orig(cmd, cwd, timeout, env)
+    monkeypatch.setattr(engine, "_sh", fake_sh)
+
+
+def test_watchdog_rolls_back_after_two_bug_runs_and_no_success(env, tmp_path, monkeypatch):
+    root, rec = _live_with_release(tmp_path, monkeypatch, bugs=2)
+    _run_rollback_inline(monkeypatch)
+    out = autonomy.check_release_health()
+    assert out and out["status"] == "auto_rollback" and out["result"]["status"] == "rolled_back"
+    assert (root / "src" / "engine.py").read_text() == "OLD = 1\n"
+    assert not (root / "src" / "newfile.py").exists()
+    assert autonomy.check_release_health() is None            # once only
+
+
+def test_watchdog_leaves_a_release_alone_when_runs_still_succeed_or_bugs_are_few(env, tmp_path, monkeypatch):
+    root, rec = _live_with_release(tmp_path, monkeypatch, bugs=1)
+    assert autonomy.check_release_health() is None
+    lessons.record_bug(555, "KeyError@x")                       # now 2 failing runs ...
+    with db.db() as c:                                          # ... but a run succeeded after the release
+        c.execute("INSERT INTO projects(name,goal) VALUES ('p','g')")
+        c.execute("INSERT INTO dispatch_runs(project_id,instruction,template,status,budget_tokens,finished) "
+                  "VALUES (1,'x','自主执行','done',1000,CURRENT_TIMESTAMP)")
+    assert autonomy.check_release_health() is None
+    assert (root / "src" / "engine.py").read_text() == "BROKEN = 1\n"
+
+
+def test_engine_bug_is_recorded_for_the_watchdog(env, monkeypatch):
+    _no_threads(monkeypatch)
+    fake_codex(env, [lambda ws: (_ for _ in ()).throw(KeyError("baseline_commit"))])
+    engine.run(env["rid"])
+    n, sigs = lessons.bugs_since("2000-01-01 00:00:00")
+    assert n == 1 and sigs[0].startswith("KeyError@")
