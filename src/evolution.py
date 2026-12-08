@@ -978,6 +978,11 @@ def check_repair_locks(base_dir, build_dir):
         if "__pycache__" in p.parts:
             continue
         rel = str(p.relative_to(build_dir))
+        # Test files are not runtime code: a test may legitimately build a
+        # temp budget file or call the gates. The locks protect the code
+        # that runs in production (run 113 lost a 1.8M-token round to this).
+        if rel.startswith(("src/tests/", "tests/")) or "/tests/" in rel:
+            continue
         try:
             new_lines = p.read_text(encoding="utf-8", errors="ignore").split("\n")
         except Exception:

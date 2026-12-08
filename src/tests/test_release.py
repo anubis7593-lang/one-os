@@ -164,3 +164,16 @@ def test_autonomy_queue_never_uses_override(live, monkeypatch):
     import inspect
     from src import autonomy
     assert "operator_reason" not in inspect.getsource(autonomy)
+
+
+def test_lock_check_ignores_test_files_but_not_runtime_code(tmp_path):
+    from src import evolution
+    base = tmp_path / "base"; build = tmp_path / "build"
+    for d in (base, build):
+        (d / "src" / "tests").mkdir(parents=True)
+        (d / "src" / "a.py").write_text("X = 1\n")
+    (build / "src" / "tests" / "test_x.py").write_text('budget_file = tmp_path / "one-budget.json"\n')
+    assert evolution.check_repair_locks(base, build)["pass"] is True
+    (build / "src" / "a.py").write_text('X = 1\nF = "/root/one-os/data/one-budget.json"\n')
+    res = evolution.check_repair_locks(base, build)
+    assert res["pass"] is False and res["violations"][0]["file"] == "src/a.py"
