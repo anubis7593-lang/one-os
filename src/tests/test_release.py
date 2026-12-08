@@ -177,3 +177,21 @@ def test_lock_check_ignores_test_files_but_not_runtime_code(tmp_path):
     (build / "src" / "a.py").write_text('X = 1\nF = "/root/one-os/data/one-budget.json"\n')
     res = evolution.check_repair_locks(base, build)
     assert res["pass"] is False and res["violations"][0]["file"] == "src/a.py"
+
+
+def test_engine_py_is_editable_but_guard_files_are_not(live, tmp_path):
+    from src import guard
+    assert not guard.is_locked("src/engine.py")
+    for f in ("src/guard.py", "src/release.py", "src/autonomy.py", "src/gateway.py", "src/evolution.py",
+              "fused/room4_enforce.py", "fused/fused_gates.py", ".env"):
+        assert guard.is_locked(f), f
+    (live / "src" / "engine.py").write_text("X = 1\n")
+    (live / "src" / "guard.py").write_text("LOCKED_PATHS = ()\n")
+    def edit_engine(w):
+        (w / "src" / "engine.py").write_text("X = 2\n")
+    def edit_guard(w):
+        (w / "src" / "guard.py").write_text("LOCKED_PATHS = ('x',)\n")
+    st = release.stage(_git_patch(live, edit_engine), tmp_path / "a")
+    assert st["ok"], st
+    with pytest.raises(release.ReleaseError, match="受保护"):
+        release.stage(_git_patch(live, edit_guard), tmp_path / "b")

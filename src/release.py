@@ -28,7 +28,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from . import engine
+from . import engine, guard
 
 
 class ReleaseError(Exception):
@@ -76,7 +76,7 @@ def stage(patch_path, workdir, operator_reason=None):
     for _, p in files:
         if not (p.startswith("src/") or p.startswith("fused/")) or ".." in p.split("/"):
             raise ReleaseError("补丁越界：%s（只允许 src/ 与 fused/）" % p)
-        if p in engine.LOCKED_PATHS and not operator_reason:
+        if guard.is_locked(p) and not operator_reason:
             raise ReleaseError("补丁改动受保护文件：%s" % p)
     staging = Path(workdir) / "staging"
     base = Path(workdir) / "live-copy"

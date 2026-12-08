@@ -75,10 +75,7 @@ CODEX_CONTEXT_LIMITS = {"tool_output_token_limit": int(os.getenv("ONE_ENGINE_TOO
 # Files a "self" job must never touch, whatever the goal says. These are the
 # owner's locks (budget, keys, e-stop, release gate); evolution's
 # check_repair_locks additionally checks locked VALUES inside .py files.
-LOCKED_PATHS = (
-    "fused/room4_enforce.py", "fused/fused_gates.py", ".env",
-    "src/engine.py", "src/release.py",
-)
+from .guard import LOCKED_PATHS, is_locked  # noqa: E402  (the list lives in guard.py)
 COPY_IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".pytest_cache", "*.bak-*", "calls*.jsonl", "*.tar.gz")
 
@@ -354,7 +351,7 @@ AGENTS_MD = """# ONE-OS 源码地图（只读这里需要的部分，不要整�
 - src/dispatch.py：派单记录与预算（create_dispatch / resume_dispatch / log_step / 项目预算），约 700 行；所有任务都走 engine。
 - src/deploy.py：部署中心。src/db.py：SQLite 表结构（init）。src/static/：前端（app.js 行很长，用 rg -o 截取，不要 sed 整行）。
 - 测试：src/tests/，运行 `/root/one-os/.venv/bin/python -m pytest -q src/tests/<文件>`；conftest 自动用临时数据库。src/tests/fixtures/ 是录制数据，不用读。
-- 不要改：fused/room4_enforce.py、fused/fused_gates.py、.env、预算上限常量、密钥读取、急停、发布门。
+- 不要改（受保护，改了会被拒绝）：fused/room4_enforce.py、fused/fused_gates.py、.env、src/guard.py、src/release.py、src/autonomy.py、src/gateway.py、src/evolution.py；也不要改预算上限常量、密钥读取、急停、发布门。engine.py 可以改（1号需要能修自己的引擎）。
 """
 
 
@@ -554,7 +551,7 @@ def verify(job, p):
         problems.append("没有修改 src/ 下的任何文件（改动只有：%s）。请直接修改当前目录 src/ 里的源码，不要放到别的目录。"
                         % ", ".join(f for _, f in changed[:5]))
     for _, path in changed:
-        if any(path == lp or path.startswith(lp.rstrip("/") + "/") for lp in LOCKED_PATHS):
+        if is_locked(path):
             problems.append("改动了受保护文件 %s（预算/密钥/急停/权限/发布门），必须撤销这处改动。" % path)
     py = [path for st, path in changed if st != "D" and path.endswith(".py")]
     for path in py:
