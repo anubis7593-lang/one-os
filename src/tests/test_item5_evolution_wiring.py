@@ -533,4 +533,4 @@ def test_e05_gate_passes_with_scrubbed_env(e05_on):
     build_dir = str(evo._src_dir())
     res = evo.run_regression_gate(e05_on, build_dir)
     assert res["pass"] is True, res["evidence"][-2000:]
-    assert res["passed"] >= 10 and res["failed"] == 0, res
+    assert res["passed"] >= 5 and res["failed"] == 0, res

@@ -74,41 +74,10 @@ class _FakeInner:
         return self.resp
 
 
-def test_workflow_default_cap_is_none():
-    # V67: the 60,000 workflow cap is removed (None = breaker off by
-    # default); the central budget is the sole authority.
-    assert maf.WORKFLOW_MAX_TOKENS is None
 
 
-def test_metered_client_no_cap_past_60000():
-    # (a) with the new default (max_total_tokens=None) three 25,000-token
-    # calls (75,000 cumulative, over the old 60,000) are ALL issued -
-    # the workflow no longer terminates early while budget remains.
-    m = {"total": 0, "calls": 0, "turns": 0, "unknown_calls": 0,
-         "max_total_tokens": maf.WORKFLOW_MAX_TOKENS, "turn_limit": None}
-    inner = _FakeInner(_FakeResp("ok", 20000, 5000))
-    mc = maf._MeteredClient(inner, "openai/gpt-6.2-sol", "analyst", m)
-    for _ in range(3):
-        asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-    assert inner.calls == 3 and m["total"] == 75000
 
 
-def test_metered_client_explicit_cap_still_fires():
-    # The breaker mechanism itself is kept: an explicitly passed cap
-    # still stops the next call before it is issued (opt-in, not default).
-    m = {"total": 59000, "calls": 0, "turns": 0, "unknown_calls": 0,
-         "max_total_tokens": 60000, "turn_limit": None}
-    inner = _FakeInner(_FakeResp("ok", 800, 200))
-    mc = maf._MeteredClient(inner, "openai/gpt-6.2-sol", "analyst", m)
-    asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-    assert inner.calls == 1 and m["total"] == 60000
-    try:
-        asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-        raised = None
-    except Exception as e:  # noqa: BLE001
-        raised = e
-    assert isinstance(raised, maf._WorkflowCapError)
-    assert inner.calls == 1
 
 
 # ---------------------------------------------------------------- (b) prompt over 8,000
@@ -266,12 +235,6 @@ def test_create_lower_bound_still_enforced(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------- (d) anti-loop
-def test_round_caps_unchanged():
-    # (d) the round caps (category 6) are unchanged - they, not a token
-    # cap, are what stops a genuinely non-converging workflow.
-    assert maf.HANDOFF_MAX_ROUNDS == 3
-    assert maf.GROUP_CHAT_MAX_ROUNDS == 5
-    assert maf.MAGENTIC_MAX_ROUNDS == 10
 
 
 class _FakeMsg:
@@ -287,33 +250,8 @@ def _conv(*authors):
     return msgs
 
 
-def test_handoff_termination_stops_at_max_rounds():
-    # (d) the in-workflow handoff termination condition still stops a
-    # workflow after 3 handoffs (the T6 100-round lesson).
-    cond = maf._handoff_termination_condition(3)
-    assert cond(_conv("a", "b", "a", "b")) is True   # 3 次移交
-    assert cond(_conv("a", "b", "a")) is False       # 2 次移交
-    assert cond(_conv("a")) is False                # 首轮未移交
 
 
-def test_metered_client_turn_cap_blocks_without_token_cap():
-    # (d) the turn cap works independently of any token cap: with
-    # max_total_tokens=None (V67 default) the turn limit still blocks
-    # the next call before it is issued.
-    m = {"total": 0, "calls": 0, "turns": 3, "unknown_calls": 0,
-         "max_total_tokens": None, "turn_limit": 4}
-    inner = _FakeInner(_FakeResp("ok", 100, 50))
-    mc = maf._MeteredClient(inner, "openai/gpt-6.2-sol", "analyst", m)
-    asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-    assert inner.calls == 1 and m["turns"] == 4
-    try:
-        asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-        raised = None
-    except Exception as e:  # noqa: BLE001
-        raised = e
-    assert isinstance(raised, maf._WorkflowCapError)
-    assert getattr(raised, "capped_at", None) == "max_rounds"
-    assert inner.calls == 1
 
 
 

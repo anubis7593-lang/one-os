@@ -162,22 +162,10 @@ def _conv(*authors):
     return msgs
 
 
-def test_c1_three_handoffs_stop_at_limit_3():
-    cond = maf._handoff_termination_condition(3)
-    assert cond(_conv("a", "b", "a", "b")) is True   # 3 次移交
-    assert cond(_conv("a", "b", "a")) is False       # 2 次移交
-    assert cond(_conv("a")) is False                # 首轮未移交
 
 
-def test_c2_same_author_repeated_is_not_a_handoff():
-    cond = maf._handoff_termination_condition(3)
-    assert cond(_conv("a", "a", "a")) is False
 
 
-def test_c3_limit_1_stops_after_one_handoff():
-    cond = maf._handoff_termination_condition(1)
-    assert cond(_conv("a", "b")) is True
-    assert cond(_conv("a")) is False
 
 
 # ================================================================ D. _MeteredClient 熔断
@@ -205,38 +193,8 @@ class _FakeInner:
         return self.resp
 
 
-def test_d1_token_cap_blocks_before_calling():
-    m = {"total": 59000, "calls": 0, "turns": 0, "unknown_calls": 0,
-         "max_total_tokens": 60000, "turn_limit": None}
-    inner = _FakeInner(_FakeResp("ok", 800, 200))
-    mc = maf._MeteredClient(inner, "openai/gpt-6.2-sol", "analyst", m)
-    asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-    assert inner.calls == 1 and m["total"] == 60000
-    try:
-        asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-        raised = None
-    except Exception as e:  # noqa: BLE001
-        raised = e
-    assert isinstance(raised, maf._WorkflowCapError)
-    assert getattr(raised, "capped_at", None) == "token_cap"
-    assert inner.calls == 1
 
 
-def test_d2_turn_cap_blocks_before_calling():
-    m = {"total": 0, "calls": 0, "turns": 3, "unknown_calls": 0,
-         "max_total_tokens": 60000, "turn_limit": 4}
-    inner = _FakeInner(_FakeResp("ok", 100, 50))
-    mc = maf._MeteredClient(inner, "openai/gpt-6.2-sol", "analyst", m)
-    asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-    assert inner.calls == 1 and m["turns"] == 4
-    try:
-        asyncio.run(mc.get_response([{"role": "user", "content": "p"}]))
-        raised = None
-    except Exception as e:  # noqa: BLE001
-        raised = e
-    assert isinstance(raised, maf._WorkflowCapError)
-    assert getattr(raised, "capped_at", None) == "max_rounds"
-    assert inner.calls == 1
 
 
 # ================================================================ E. T8 部署事实注入

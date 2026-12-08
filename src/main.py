@@ -131,13 +131,6 @@ class MafRun(BaseModel):
     model:Optional[str]=None
     max_tokens:int=Field(default=1024,ge=1,le=100000)
     project_id:Optional[int]=None
-    # 路线 04 阶段二：五种编排模式。mode 为空 = 原单次调用（兼容旧行为）；
-    # mode 指定时走 maf.run_mode。agents: [{name, model, instructions?}]，
-    # 至少 2 个；manager: group_chat/magentic 的协调员 {name, model, instructions?}。
-    mode:Optional[str]=None
-    agents:Optional[list]=None
-    manager:Optional[dict]=None
-    max_rounds:Optional[int]=None
 def project(c,p):
     if not c.execute('SELECT 1 FROM projects WHERE id=?',(p,)).fetchone(): raise HTTPException(404,'项目不存在')
 def read_budget():
@@ -437,18 +430,6 @@ def maf_run(b:MafRun):
             # 统一门禁：单次调用也要先查项目预算（网关内还有一道复查）。
             _pb=dispatch.project_budget(c,b.project_id)
             if _pb["remaining"]<=0: raise HTTPException(422,'项目预算已用完（已用 %d / 上限 %d）'%(_pb["used"],_pb["budget_total"]))
-    if b.mode:
-        # 路线 04 阶段二：五种编排模式（与单次调用同一门禁/网关/预算/台账）。
-        if b.mode not in maf.MODES: raise HTTPException(422,'未知 MAF 模式：%s（可选：%s）'%(b.mode,'、'.join(maf.MODES)))
-        try:
-            res=maf.run_mode(b.mode,b.prompt,project_id=b.project_id,agents=b.agents,
-                             manager=b.manager,max_tokens=b.max_tokens,max_rounds=b.max_rounds)
-        except maf.MafError as e: raise HTTPException(502,str(e)) from None
-        if b.project_id is not None:
-            with db() as c: event(c,b.project_id,'MAF 编排完成（%s）；供应商报告 Token：'%(b.mode)+(str(res.get("total_tokens")) if res.get("total_tokens") is not None else '未知'))
-        return {'ok':True,'mode':b.mode,'run_id':res.get("run_id"),'outputs':res.get("outputs"),
-                'total_tokens':res.get("total_tokens"),'agents':res.get("agents"),'final_state':res.get("final_state"),
-                'handoff_path':res.get("handoff_path")}
     try: chosen=gateway.resolve_model(b.model)
     except gateway.InvalidModelError as e: raise HTTPException(422,str(e)) from None
     except gateway.GatewayError as e: raise HTTPException(502,str(e)) from None

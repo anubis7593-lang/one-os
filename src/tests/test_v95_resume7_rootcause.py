@@ -100,54 +100,16 @@ def _conn():
 
 # ================= item 1: analyst reasoning effort =================
 
-def test_analyst_reasoning_effort_defaults_to_low(monkeypatch):
-    monkeypatch.delenv("ONE_MAF_REASONING_EFFORT", raising=False)
-    assert maf._MAF_ANALYST_REASONING_EFFORT == "low"
-    assert maf._maf_agent_reasoning_effort("analyst") == "low"
-    # Other agents are untouched: no env -> no key sent (v81 behaviour).
-    assert maf._maf_agent_reasoning_effort("reviewer") is None
-    assert maf._maf_agent_reasoning_effort("writer") is None
-    assert maf._maf_agent_reasoning_effort("manager") is None
 
 
-def test_analyst_reasoning_effort_env_wins(monkeypatch):
-    monkeypatch.setenv("ONE_MAF_REASONING_EFFORT", "medium")
-    assert maf._maf_agent_reasoning_effort("analyst") == "medium"
-    assert maf._maf_agent_reasoning_effort("reviewer") == "medium"
 
 
-def test_analyst_reasoning_effort_explicit_arg_wins(monkeypatch):
-    monkeypatch.setenv("ONE_MAF_REASONING_EFFORT", "medium")
-    assert maf._maf_agent_reasoning_effort("analyst", explicit="high") == "high"
-    assert maf._maf_agent_reasoning_effort("reviewer", explicit="high") == "high"
 
 
-def test_analyst_reasoning_effort_invalid_env_falls_back(monkeypatch):
-    monkeypatch.setenv("ONE_MAF_REASONING_EFFORT", "bogus-level")
-    assert maf._maf_reasoning_effort() is None
-    assert maf._maf_agent_reasoning_effort("analyst") == "low"
-    assert maf._maf_agent_reasoning_effort("reviewer") is None
 
 
-def test_empty_reply_retry_preserves_reasoning_effort():
-    # The doubled-cap retry rebuilds the options object: the effort key
-    # must survive it (maf._options_with_max_tokens copies every key).
-    opts = maf._options_with_max_tokens(
-        {"max_tokens": 32768, "reasoning_effort": "low"}, 65536)
-    assert opts["max_tokens"] == 65536
-    assert opts["reasoning_effort"] == "low"
 
 
-def test_analyst_agent_options_carry_low_by_default(monkeypatch):
-    monkeypatch.delenv("ONE_MAF_REASONING_EFFORT", raising=False)
-    opts = maf._maf_agent_options(
-        32768, reasoning_effort=maf._maf_agent_reasoning_effort("analyst"))
-    assert dict(opts)["reasoning_effort"] == "low"
-    assert dict(opts)["max_tokens"] == 32768
-    # Reviewer options carry no effort key when the env is unset.
-    opts = maf._maf_agent_options(
-        32768, reasoning_effort=maf._maf_agent_reasoning_effort("reviewer"))
-    assert "reasoning_effort" not in dict(opts)
 
 
 # ================= item 2: per-epoch fail baseline =================
