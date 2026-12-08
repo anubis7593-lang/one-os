@@ -211,3 +211,17 @@ def test_engine_bug_is_recorded_for_the_watchdog(env, monkeypatch):
     engine.run(env["rid"])
     n, sigs = lessons.bugs_since("2000-01-01 00:00:00")
     assert n == 1 and sigs[0].startswith("KeyError@")
+
+
+def test_exception_escaping_the_wrapper_fails_the_run_instead_of_leaving_it_running(env, monkeypatch):
+    _no_threads(monkeypatch)
+    from src import chat_work
+    def boom(run_id):
+        raise KeyError("prior.revision_deploy_run_id")      # e.g. a DB column the instance lacks
+    monkeypatch.setattr(chat_work, "run", boom)
+    dispatch.run_dispatch(env["rid"])
+    r, steps = run_status(env["rid"])
+    assert r["status"] == "failed" and "KeyError" in r["error"]
+    assert any(s["step"] == "失败" for s in steps)
+    with db.db() as c:
+        assert c.execute("SELECT COUNT(*) FROM dispatch_runs WHERE instruction LIKE '%[自修复]%'").fetchone()[0] == 1

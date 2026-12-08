@@ -685,6 +685,24 @@ def run_dispatch(run_id):
     try:
         from . import chat_work
         chat_work.run(run_id)
+    except Exception as exc:
+        # Anything that escapes the engine/wrapper must not leave the run
+        # 'running' forever (it would block releases and look alive).
+        import traceback
+        tb = traceback.format_exc()
+        msg = "%s: %s" % (type(exc).__name__, exc)
+        try:
+            with db() as c:
+                log_step(c, run_id, "失败", msg + "\n" + tb[-1500:], 0, "error")
+                c.execute("UPDATE dispatch_runs SET status='failed', error=?, finished=CURRENT_TIMESTAMP "
+                          "WHERE id=? AND status='running'", (msg[:2000], run_id))
+                c.execute("UPDATE tasks SET status='blocked' WHERE project_id=(SELECT project_id FROM dispatch_runs WHERE id=?) "
+                          "AND status IN ('running','ready','review')", (run_id,))
+                ins = c.execute("SELECT instruction FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
+            from . import autonomy
+            autonomy.on_engine_failure(run_id, (ins["instruction"] if ins else ""), exc, tb)
+        except Exception:
+            pass
     finally:
         try:
             with db() as c:

@@ -11,3 +11,4 @@ PY=/root/one-os/.venv/bin/python
 # The instance has no service of its own: never auto-release or restart from here.
 export ONE_AUTONOMY=0
 export ONE_AUTO_RELEASE=0
+export ONE_DEPLOY_RUNNER=subprocess   # never create systemd units that could collide with production sites
