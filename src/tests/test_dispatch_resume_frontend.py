@@ -15,6 +15,22 @@ def _resume_handler():
     return source[start:end]
 
 
+def test_自动派单说明展示当前执行流程并承诺失败可续跑():
+    source = _app()
+    start = source.index("function dispatchPanel()")
+    end = source.index("function render()", start)
+    panel_source = source[start:end]
+
+    assert "规划" in panel_source
+    assert "Codex" in panel_source
+    assert "测试验收" in panel_source
+    assert "独立复核" in panel_source
+    assert "交付" in panel_source
+    assert "失败的任务可以续跑" in panel_source
+    for obsolete in ("总机分部门", "排员工", "三段审核", "只有技术部有真实执行器"):
+        assert obsolete not in panel_source
+
+
 def test_输入派单状态为失败_显示续跑并成功刷新列表():
     """输入：派单状态为“失败” → 期望：显示续跑，成功后刷新列表。"""
     input_text = "派单状态为“失败”"
