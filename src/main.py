@@ -560,13 +560,19 @@ def _start_chat_dispatch(c,p,body,template):
     建之前一次模型调用都没发生），再在对话里报预算 + 交代去向。
     create_dispatch 失败 = 门禁/预算拦下，诚实说明，不悄悄跑。"""
     try:
-        rid,_pid,tmpl=dispatch.create_dispatch(c,body,template,ENGINE_CHAT_BUDGET,False)
+        # Adaptive ceiling: when the global pool is nearly empty a small job must still
+        # be able to start (the ceiling is a limit, not what it spends). Below 700k it
+        # is refused as before.
+        _gb=dispatch.read_budget(); _left=(_gb["total"]-_gb["used"]) if _gb.get("total") else None
+        budget=ENGINE_CHAT_BUDGET
+        if _left is not None and 700000<=_left<budget+200000: budget=_left-200000
+        rid,_pid,tmpl=dispatch.create_dispatch(c,body,template,budget,False)
     except ValueError as e:
         c.execute('INSERT INTO chat_jobs(project_id,user_body,template,status) VALUES (?,?,?,?)',(p,body,template,'failed'))
         c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant','派单没能开始：%s'%e,'中央总机'))
         event(c,p,'聊天派单被拒：'+str(e))
         return {'ok':True,'kind':'work','dispatched':False,'reason':str(e)}
-    notice=chat_router.dispatch_notice(body,tmpl,50,300,ENGINE_CHAT_BUDGET,rid)
+    notice=chat_router.dispatch_notice(body,tmpl,50,300,budget,rid)
     mid=c.execute('INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)',(p,'assistant',notice,'中央总机')).lastrowid
     c.execute('INSERT INTO chat_jobs(project_id,user_body,template,plan_text,est_lo,est_hi,message_id,run_id,status) VALUES (?,?,?,?,?,?,?,?,?)',(p,body,tmpl,notice,10,15,mid,rid,'dispatched'))
     # 路线 10（付费测试发现）：先提交再起线程。create_dispatch 的文档要求“线程在事务提交后启动”；

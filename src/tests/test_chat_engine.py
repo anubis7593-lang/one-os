@@ -63,3 +63,16 @@ def test_stop_cancels_only_this_run_not_global_estop(client):
     assert estop != "1"
     # the engine's cancel check sees it
     assert dispatch._cancelled(out["run_id"])
+
+
+def test_low_global_budget_shrinks_the_job_ceiling_instead_of_refusing(client, tmp_path):
+    (tmp_path / "one-budget.json").write_text(json.dumps({"budget": 10_000_000, "used": 9_000_000}))   # 1.0M left
+    p = _project(client)
+    out = _chat(client, p, "帮我做一个公司介绍网站")
+    assert out["dispatched"] is True
+    with db.db() as c:
+        b = c.execute("SELECT budget_tokens FROM dispatch_runs WHERE id=?", (out["run_id"],)).fetchone()[0]
+    assert b == 800_000
+    (tmp_path / "one-budget.json").write_text(json.dumps({"budget": 10_000_000, "used": 9_500_000}))   # 0.5M left
+    out = _chat(client, p, "再做一个")
+    assert out["dispatched"] is False and "超出" in out["reason"]

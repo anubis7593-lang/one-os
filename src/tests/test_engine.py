@@ -637,3 +637,17 @@ def test_resume_from_verified_checkpoint_goes_straight_to_review(env):
     r, steps = run_status(env["rid"])
     assert r["status"] == "done", steps
     assert len(env["calls"]["codex"]) == 1
+
+
+def test_follow_up_still_sees_an_older_live_site_after_other_tasks(env, chat):
+    site, *others = [chat(b) for b in ("做一个公司网站", "做第二个项目", "做第三个项目", "做第四个项目", "做第五个项目")]
+    with db.db() as c:
+        c.execute("UPDATE dispatch_runs SET status='done', deliver_url='https://x.test/deploy/1/', "
+                  "finished=datetime('now','-50 minutes') WHERE id=?", (site,))
+        for i, rid in enumerate(others):
+            c.execute("UPDATE dispatch_runs SET status='done', finished=datetime('now', ?) WHERE id=?", ("-%d minutes" % (40 - i * 5), rid))
+    from src import chat_work
+    follow = chat("把刚才那个网站的标题改一下")
+    ids = [t["run_id"] for t in chat_work.recent_tasks(follow)]
+    assert site in ids                       # older than the last 3 tasks, but it is a live site
+    assert ids[:3] == [others[3], others[2], others[1]]   # recency order preserved for the rest

@@ -25,15 +25,24 @@ def recent_tasks(run_id):
             "LEFT JOIN deploy_runs d ON d.id=prior.revision_deploy_run_id AND d.status='success' "
             f"WHERE current.run_id=? AND (r.status IN ({statuses}) "
             "OR (r.id IS NULL AND prior.status='delivered')) "
-            "ORDER BY COALESCE(NULLIF(r.finished, ''), prior.created) DESC, prior.id DESC LIMIT 3",
+            "ORDER BY COALESCE(NULLIF(r.finished, ''), prior.created) DESC, prior.id DESC LIMIT 30",
             (run_id, *TERMINAL_RUN),
         ).fetchall()
-    history = [dict(row) for row in rows]
-    for task in history:
+    rows = [dict(row) for row in rows]
+    for task in rows:
         if not task["url"] and task["deployment_evidence"]:
             url = deploy.deployed_url(task["deployment_evidence"])
             if url:
                 task.update(url=url, result="成品已完成并上线：%s" % url)
+    # The 3 most recent finished tasks, plus the 3 most recent live deliverables even if
+    # older: a follow-up like "change that website" must still find the site when other
+    # tasks were finished in between.
+    history = rows[:3]
+    seen = {r["run_id"] for r in history}
+    for task in rows[3:]:
+        if task["url"] and task["run_id"] not in seen and len(history) < 6:
+            history.append(task)
+            seen.add(task["run_id"])
     return history
 
 
