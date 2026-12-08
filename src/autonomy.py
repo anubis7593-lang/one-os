@@ -22,7 +22,9 @@ from .db import db
 
 SELF_REPAIR_MARK = "[自修复]"
 SELF_REPAIR_BUDGET = int(os.getenv("ONE_SELF_REPAIR_BUDGET", "2000000"))
-SELF_REPAIR_PER_DAY = int(os.getenv("ONE_SELF_REPAIR_PER_DAY", "3"))
+SELF_REPAIR_PER_DAY = int(os.getenv("ONE_SELF_REPAIR_PER_DAY", "4"))
+MAX_REPAIR_TRIES = int(os.getenv("ONE_MAX_REPAIR_TRIES", "2"))
+REPAIR_COOLOFF_MIN = int(os.getenv("ONE_REPAIR_COOLOFF_MIN", "20"))
 AUTO_RELEASE = os.getenv("ONE_AUTO_RELEASE", "1") == "1"
 AUTO_RESUME_BUDGET_STEP = 1000000
 RESUME_WAIT_MIN = int(os.getenv("ONE_RESUME_WAIT_MIN", "10"))
@@ -95,13 +97,26 @@ def on_engine_failure(run_id, instruction, exc, tb_text):
     except Exception:
         pass
     with db() as c:
-        recent = c.execute(
-            "SELECT instruction FROM dispatch_runs WHERE template='自主执行' AND instruction LIKE ? "
-            "AND created >= datetime('now','-1 day')", ("%" + SELF_REPAIR_MARK + "%",)).fetchall()
-        if any(sig in (r["instruction"] or "") for r in recent):
-            return None
-        if len(recent) >= SELF_REPAIR_PER_DAY:
-            return None
+        prior = c.execute(
+            "SELECT status, created FROM dispatch_runs WHERE template='自主执行' AND instruction LIKE ? "
+            "AND instruction LIKE ? ORDER BY id", ("%" + SELF_REPAIR_MARK + "%", "%" + sig + "%")).fetchall()
+        recent_all = c.execute(
+            "SELECT COUNT(*) FROM dispatch_runs WHERE template='自主执行' AND instruction LIKE ? "
+            "AND created >= datetime('now','-1 day')", ("%" + SELF_REPAIR_MARK + "%",)).fetchone()[0]
+        last_age_min = None
+        if prior:
+            last_age_min = c.execute("SELECT (julianday('now') - julianday(?)) * 1440", (prior[-1]["created"],)).fetchone()[0]
+    # Suppress while a repair for this signature is running or already worked.
+    # After failures: retry (the first attempt may only have lacked budget or
+    # hit a flaky round) but at most MAX_REPAIR_TRIES, spaced REPAIR_COOLOFF_MIN apart.
+    if any(r["status"] in ("running", "done") for r in prior):
+        return None
+    if len(prior) >= MAX_REPAIR_TRIES:
+        return None
+    if last_age_min is not None and last_age_min < REPAIR_COOLOFF_MIN:
+        return None
+    if recent_all >= SELF_REPAIR_PER_DAY:
+        return None
     instr = ("%s 执行引擎在 run #%d 中出现程序错误（签名 %s）。找出根因并做通用修复，补测试证明修复有效。\n"
              "错误：%s: %s\n调用栈末尾：\n%s" % (SELF_REPAIR_MARK, run_id, sig, type(exc).__name__,
                                           str(exc)[:500], tb_text[-3000:]))

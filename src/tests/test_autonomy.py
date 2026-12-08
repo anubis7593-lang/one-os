@@ -225,3 +225,38 @@ def test_exception_escaping_the_wrapper_fails_the_run_instead_of_leaving_it_runn
     assert any(s["step"] == "失败" for s in steps)
     with db.db() as c:
         assert c.execute("SELECT COUNT(*) FROM dispatch_runs WHERE instruction LIKE '%[自修复]%'").fetchone()[0] == 1
+
+
+def test_failed_repair_can_be_retried_after_cooloff_but_not_forever(env, monkeypatch):
+    _no_threads(monkeypatch)
+    try:
+        raise KeyError("x")
+    except KeyError as e:
+        import traceback
+        tb = traceback.format_exc()
+        first = autonomy.on_engine_failure(1, "task", e, tb)
+        assert first
+        assert autonomy.on_engine_failure(2, "task", e, tb) is None            # running -> suppressed
+        with db.db() as c:
+            c.execute("UPDATE dispatch_runs SET status='stopped_budget', created=datetime('now','-5 minutes') WHERE id=?", (first,))
+        assert autonomy.on_engine_failure(3, "task", e, tb) is None            # failed but too recent -> cool-off
+        with db.db() as c:
+            c.execute("UPDATE dispatch_runs SET created=datetime('now','-60 minutes') WHERE id=?", (first,))
+        second = autonomy.on_engine_failure(4, "task", e, tb)
+        assert second and second != first                                       # retry allowed
+        with db.db() as c:
+            c.execute("UPDATE dispatch_runs SET status='failed', created=datetime('now','-60 minutes') WHERE id=?", (second,))
+        assert autonomy.on_engine_failure(5, "task", e, tb) is None            # MAX_REPAIR_TRIES reached
+
+
+def test_successful_repair_suppresses_further_repairs(env, monkeypatch):
+    _no_threads(monkeypatch)
+    try:
+        raise KeyError("y")
+    except KeyError as e:
+        import traceback
+        tb = traceback.format_exc()
+        first = autonomy.on_engine_failure(1, "task", e, tb)
+        with db.db() as c:
+            c.execute("UPDATE dispatch_runs SET status='done', created=datetime('now','-90 minutes') WHERE id=?", (first,))
+        assert autonomy.on_engine_failure(2, "task", e, tb) is None
