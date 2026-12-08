@@ -11,6 +11,27 @@ from src import db, engine, dispatch, deploy, gateway, codex_client
 INSTR = "给1号加一个功能：add(a, b) 返回两数之和"
 
 
+def test_deployable_static_workspace_uses_path_is_file(tmp_path):
+    """A static workspace is recognized without the old Path.isfile error."""
+    (tmp_path / "index.html").write_text("<h1>ONE-OS</h1>")
+
+    kind, why = engine._deployable(tmp_path)
+
+    assert "AttributeError: 'PosixPath' object has no attribute 'isfile'. Did you mean: 'is_file'?" \
+        not in why
+    assert (kind, why) == ("static", "")
+
+
+def test_deployable_workspace_without_entry_point_returns_reason(tmp_path):
+    """A workspace without index.html or a Python entry point is safe to inspect."""
+    (tmp_path / "report.md").write_text("# report")
+
+    kind, why = engine._deployable(tmp_path)
+
+    assert kind is None
+    assert "没有可部署的入口" in why
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "DB", tmp_path / "one.db")
