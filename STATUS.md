@@ -82,7 +82,7 @@ cd /root/inst-v102 && tools/release_prod.sh "原因"     # 补丁碰到 src/guar
 
 1号在生产上改自己时会**自动发布**，改动不在 git 里。每次它发布后执行：
 `cd /root/inst-v102 && tools/merge_self_release.sh <run号>`，再 `git push`。脚本只合并发布门结果为 released 的补丁（被拒绝/回滚的不合并），全量测试失败会自动撤销，只提交补丁本身的文件。
-**不同步就发布，会把 1号的改动覆盖掉。** 不要用 `sync_from_prod.sh`（会冲掉 git 里尚未发布的改动）。
+**不同步就发布，会把 1号的改动覆盖掉。** （旧的 `sync_from_prod.sh` 会冲掉 git 里尚未发布的改动，已删除。）
 
 ---
 
