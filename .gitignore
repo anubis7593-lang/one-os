@@ -6,3 +6,11 @@ deploys/
 fused/calls*.jsonl
 *.bak-*
 .env
+releases/
+backups/
+*.tar.gz
+.env.*
+node_modules/
+.deploys/
+.lockview/
+.base/

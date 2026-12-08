@@ -5,6 +5,8 @@
 
 最后更新：2026-12-08（UTC 晚）　更新人：Claude（Opus 5.5）　对应提交：见 `git log -1`
 
+**GitHub（私有）：** `anubis7593-lang/one-os`，服务器上的远程地址 `git@github-oneos:anubis7593-lang/one-os.git`（见第 2.1 节）。
+
 ---
 
 ## 0. 一句话现状
@@ -46,8 +48,8 @@
 # 实例全量测试（临时数据库；会检查生产文件没被碰）
 cd /root/inst-v102 && ./run_tests.sh src/tests
 
-# 在实例里跑一个真实任务（花测试预算）
-cd /root/inst-v102 && . ./env.sh && export ONE_ENABLE_AI=yes && $PY /root/cc-probe/e2e.py <需求文件.txt> <预算>
+# 在实例里跑一个真实任务（花测试预算）；续跑：tools/resume_job.py <run号> <预算>
+cd /root/inst-v102 && . ./env.sh && export ONE_ENABLE_AI=yes && $PY tools/run_job.py <需求文件.txt> <预算>
 
 # 在生产上通过聊天给 1号派活（本机无需 token）
 curl -s -X POST http://127.0.0.1:8088/api/projects/4/chat -H 'Content-Type: application/json' -d '{"body":"一句话需求"}'
@@ -56,24 +58,31 @@ curl -s -X POST http://127.0.0.1:8088/api/projects/4/chat -H 'Content-Type: appl
 python3 -c "import sqlite3;c=sqlite3.connect('file:/root/one-os/data/one.db?mode=ro',uri=True);[print(r) for r in c.execute('select step,status,tokens,substr(detail,1,200) from dispatch_steps where run_id=<N> order by id')]"
 ```
 
+### 2.1 Git 与 GitHub
+
+- 仓库：`/root/inst-v102`，主分支 `master`，远程 `origin = git@github-oneos:anubis7593-lang/one-os.git`（私有）。
+- SSH：`/root/.ssh/config` 里的 `Host github-oneos` 使用仓库专用 Deploy Key `/root/.ssh/id_ed25519_oneos`（只能访问这个仓库）。**普通 `github.com` 不走这把钥匙**，别的项目要用自己的钥匙/别名，不要改成 `Host github.com`。
+- 开发流程（每个任务）：
+  1. `git checkout -b <类型>/<简述>`（如 `fix/deploy-auth`、`feat/images`）
+  2. 改代码 → `./run_tests.sh src/tests`（全量，不能有新失败）→ 需要时在实例跑真实任务（`tools/run_job.py`）
+  3. 更新本文件 → `git commit` → `git push -u origin <分支>`
+  4. 独立审核（另一个 AI/子代理看 diff，至少确认：没有削弱安全锁/预算/急停/发布门、测试覆盖到改动）→ 合并到 `master` → `git push origin master`
+  5. 发布到生产：`tools/release_prod.sh`（碰受保护文件时：`tools/release_prod.sh "原因"`）
+- 提交作者：本地配置 `Claude (ONE-OS dev)`；其他 AI 请改成自己的名字（`git config user.name ...`），并在提交说明里写清楚做了什么、证据是什么。
+
 ### 发布到生产（必须走发布门，不要手工拷文件）
 
-1. 先确认生产没有在跑的任务（发布门也会检查）。
-2. 生成“生产 → 实例 HEAD”的精确补丁：在 `/root/cc-probe/prodpatch/t` 里把生产对应文件放进临时 git、提交，`git rm -rq .` 后写入实例 HEAD 的文件，`git diff --cached HEAD > vNNN.patch`（要同时列出上一版存在、这一版删除的文件，保证删除也进补丁）。
-3. 发布：
-   ```bash
-   cd /root/inst-v102 && env -u ONE_BUDGET_FILE -u ONE_DATA_DIR -u ONE_DEPLOY_ROOT \
-     ONE_OS_ROOT=/root/one-os ONE_DB=/root/one-os/data/one.db ONE_FUSED_DIR=/root/one-os/fused \
-     /root/one-os/.venv/bin/python -m src.release <补丁> [--operator-override-locks "原因"]
-   ```
-   发布门会：在生产副本上打补丁跑全量测试（不能有新失败）→ 备份 → 独立进程替换文件、重启、健康检查 → 不健康自动回滚。
-4. 补丁碰到受保护文件（见 `src/guard.py`：`fused/room4_enforce.py`、`fused/fused_gates.py`、`.env`、`src/guard.py`、`src/release.py`、`src/autonomy.py`、`src/gateway.py`、`src/evolution.py`）时必须加 `--operator-override-locks "原因"`，原因会写进发布记录。
+```bash
+cd /root/inst-v102 && tools/release_prod.sh            # 普通发布
+cd /root/inst-v102 && tools/release_prod.sh "原因"     # 补丁碰到 src/guard.py 列出的受保护文件时
+```
+`tools/make_prod_patch.sh` 生成“生产 → HEAD”的精确补丁（含删除）；发布门会：确认没有在跑的任务 → 在生产副本上打补丁跑全量测试（不能有新失败）→ 备份 → 独立进程替换文件、重启、健康检查 → 不健康自动回滚。受保护文件：`fused/room4_enforce.py`、`fused/fused_gates.py`、`.env`、`src/guard.py`、`src/release.py`、`src/autonomy.py`、`src/gateway.py`、`src/evolution.py`。
 
 ### 1号自己发布后要做的事（很重要）
 
-1号在生产上改自己时会**自动发布**，改动不在实例 git 里。每次它发布后：
-`cd /root/inst-v102 && git apply /root/one-os/deploys/<项目号>/task-<任务号>/candidate.patch`，跑全量测试，提交。
-**不要用 `sync_from_prod.sh` 覆盖**（会冲掉实例里尚未发布的改动）。不同步就发布，会把 1号的改动覆盖掉。
+1号在生产上改自己时会**自动发布**，改动不在 git 里。每次它发布后执行：
+`cd /root/inst-v102 && tools/merge_self_release.sh <run号>`（应用它的 candidate.patch、跑全量测试、提交），再 `git push`。
+**不同步就发布，会把 1号的改动覆盖掉。** 不要用 `sync_from_prod.sh`（会冲掉 git 里尚未发布的改动）。
 
 ---
 
