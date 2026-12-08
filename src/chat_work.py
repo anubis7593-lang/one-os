@@ -57,7 +57,7 @@ def _plan(job, history):
         + json.dumps(summaries, ensure_ascii=False)
         + "\n结合这些记录理解当前需求。若用户要求修改其中一个已完成的独立项目成品，"
         'target 用 "new"，并在工作单 JSON 中加 "revision_of"，值为该成品的整数 run_id。'
-        "把所需修改及应保留的功能写入工作单。若是全新任务、修改 ONE-OS 本身或无法确定成品，"
+        "把所需修改及应保留的功能写入工作单。验收点只写工作区副本里的文件内容（上线由系统在复核后自动完成，不要写线上地址、生产路径或部署结果的要求）。若是全新任务、修改 ONE-OS 本身或无法确定成品，"
         "revision_of 用 null。"
     )
     try:

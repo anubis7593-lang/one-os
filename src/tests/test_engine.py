@@ -651,3 +651,8 @@ def test_follow_up_still_sees_an_older_live_site_after_other_tasks(env, chat):
     ids = [t["run_id"] for t in chat_work.recent_tasks(follow)]
     assert site in ids                       # older than the last 3 tasks, but it is a live site
     assert ids[:3] == [others[3], others[2], others[1]]   # recency order preserved for the rest
+
+
+def test_prompts_keep_deploy_outcomes_out_of_acceptance_and_review():
+    assert "不要写“线上地址已更新”" in engine.PLAN_PROMPT
+    assert "不要因为“网站还没上线”" in engine.REVIEW_PROMPT
