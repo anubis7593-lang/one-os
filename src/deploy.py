@@ -105,6 +105,11 @@ def slugify(name):
     return s[:40]
 
 
+def service_name(environment, target):
+    # A dot cannot occur in a legacy slug, so the two namespaces cannot overlap.
+    return "%s-%d.%s" % (environment, target["project_id"], target["slug"])
+
+
 def check_target_path(path, kind):
     """Refuse any deploy target outside DEPLOY_ROOT (except an explicitly
     authorized 'self' deploy of ONE-OS itself, which must target exactly
@@ -177,12 +182,18 @@ def http_get(url, timeout=10):
 def wait_port(port, timeout=20):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1):
-                return True
-        except OSError:
-            time.sleep(0.5)
+        if port_listening(port):
+            return True
+        time.sleep(0.5)
     return False
+
+
+def port_listening(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 # 已知占位值：整值精确匹配（不区分大小写）时不是真密钥，放行。
@@ -234,7 +245,15 @@ def secret_scan(directory):
 # ---- service runners: systemd on the server, plain subprocess for tests ----
 class SystemdRunner:
     def unit_name(self, name):
-        return "oneos-deploy-%s.service" % re.sub(r"[^a-zA-Z0-9_-]", "-", name)
+        return "oneos-deploy-%s.service" % re.sub(r"[^a-zA-Z0-9_.-]", "-", name)
+
+    def owns(self, name, workdir, port):
+        try:
+            lines = Path("/etc/systemd/system", self.unit_name(name)).read_text(
+                encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return False
+        return "WorkingDirectory=%s" % workdir in lines and "Environment=PORT=%d" % port in lines
 
     def start(self, name, workdir, command, port, log_path, env=None):
         unit = self.unit_name(name)
@@ -287,6 +306,7 @@ class SubprocessRunner:
     that fails the check."""
 
     _REGISTRY_NAME = "subprocess-runner.json"
+    _registry_lock = threading.RLock()
 
     def __init__(self):
         self.procs = {}
@@ -309,10 +329,15 @@ class SubprocessRunner:
         os.replace(tmp, p)
 
     def _forget(self, name):
-        reg = self._load_registry()
-        if name in reg:
-            del reg[name]
-            self._save_registry(reg)
+        with self._registry_lock:
+            reg = self._load_registry()
+            if name in reg:
+                del reg[name]
+                self._save_registry(reg)
+
+    def owns(self, name, workdir, port):
+        entry = self._load_registry().get(name, {})
+        return entry.get("workdir") == str(workdir) and entry.get("port") == port
 
     @staticmethod
     def _pid_alive(pid):
@@ -375,7 +400,7 @@ class SubprocessRunner:
 
     def start(self, name, workdir, command, port, log_path, env=None):
         previous = self._load_registry().get(name)
-        if previous and previous.get("workdir") == workdir and previous.get("port") == port:
+        if previous and previous.get("workdir") == workdir:
             self.stop(name)
         argv = command if isinstance(command, list) else ["bash", "-c", command]
         run_env = dict(os.environ, PORT=str(port))
@@ -389,11 +414,12 @@ class SubprocessRunner:
         finally:
             logf.close()
         self.procs[name] = proc
-        reg = self._load_registry()
-        reg[name] = {"pid": proc.pid, "port": port, "workdir": str(workdir),
-                     "command": command if isinstance(command, str) else " ".join(command),
-                     "started": time.strftime("%Y-%m-%d %H:%M:%S")}
-        self._save_registry(reg)
+        with self._registry_lock:
+            reg = self._load_registry()
+            reg[name] = {"pid": proc.pid, "port": port, "workdir": str(workdir),
+                         "command": command if isinstance(command, str) else " ".join(command),
+                         "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+            self._save_registry(reg)
         return proc
 
     def stop(self, name):
@@ -434,33 +460,29 @@ class SubprocessRunner:
 
 def reap_orphaned_runners():
     """Route 09: stop registry processes left behind by a restart,
-    but ONLY for targets whose latest deploy run has finished (a live
-    run's staging/prod server is owned by its worker and must not be
-    touched). Returns the list of reaped names. Best-effort: never
-    raises."""
+    but only for staging services with no live deploy run.
+    Returns the list of reaped names. Best-effort: never raises."""
     from . import db as dbmod
     reaped = []
     try:
         runner = SubprocessRunner()
-        reg = runner._load_registry()
-        if not reg:
-            return reaped
         with dbmod.db() as db:
-            live_slugs = set()
-            for r in db.execute(
-                    "SELECT t.slug FROM deploy_runs r JOIN deploy_targets t "
-                    "ON t.id=r.target_id WHERE r.status IN "
-                    "('running','awaiting_verification','awaiting_authorization')").fetchall():
-                live_slugs.add(r["slug"])
-            for name, entry in list(reg.items()):
-                slug = name.split("-", 1)[1] if "-" in name else ""
-                if slug in live_slugs:
+            live = {(name, str(Path(t["target_path"]) / "staging"))
+                    for t in db.execute(
+                        "SELECT t.* FROM deploy_targets t WHERE EXISTS ("
+                        "SELECT 1 FROM deploy_runs r WHERE r.target_id=t.id AND r.status IN "
+                        "('running','awaiting_verification','awaiting_authorization'))")
+                    for name in (service_name("pre", t), "staging-%s" % t["slug"],
+                                 "pre-%s" % t["slug"])}
+        with runner._registry_lock:
+            for name, entry in runner._load_registry().items():
+                if not name.startswith(("pre-", "staging-")) or (name, entry.get("workdir")) in live:
                     continue
                 pid = int(entry.get("pid") or 0)
-                if runner._terminate_pid(pid, entry.get("workdir") or "",
-                                         entry.get("port") or 0):
+                if pid and runner._terminate_pid(pid, entry.get("workdir") or "",
+                                                 entry.get("port") or 0):
                     reaped.append(name)
-                elif not runner._pid_alive(pid):
+                elif not pid or not runner._pid_alive(pid):
                     reaped.append(name + " (already dead)")
                 runner._forget(name)
     except Exception:
@@ -627,12 +649,8 @@ def self_stage(ctx, target, workdir):
     cmd = [sys.executable, "-m", "uvicorn", "src.main:app",
            "--host", "127.0.0.1", "--port", str(port)]
     log_path = str(Path(workdir) / "staging.log")
-    if RUNNER == "systemd":
-        ctx["runner"].start("staging-%s" % target["slug"], str(staging),
-                            " ".join(cmd), port, log_path, env=env)
-    else:
-        ctx["runner"].start("staging-%s" % target["slug"], str(staging),
-                            cmd, port, log_path, env=env)
+    ctx["runner"].start(service_name("pre", target), str(staging),
+                        " ".join(cmd) if RUNNER == "systemd" else cmd, port, log_path, env=env)
     if not wait_port(port, timeout=30):
         raise DeployError("ONE-OS 测试环境启动失败（端口 %d 未监听），见 staging.log" % port)
     return "ONE-OS 测试环境已启动：127.0.0.1:%d（隔离数据库副本）" % port
@@ -652,11 +670,8 @@ def staging_step(ctx, target, workdir, files):
     port = ctx["staging_port"]
     cmd = service_command(target, str(staging), port)
     log_path = str(Path(workdir) / "staging.log")
-    if RUNNER == "systemd":
-        ctx["runner"].start("staging-%s" % target["slug"], str(staging),
-                            " ".join(cmd), port, log_path)
-    else:
-        ctx["runner"].start("staging-%s" % target["slug"], str(staging), cmd, port, log_path)
+    ctx["runner"].start(service_name("pre", target), str(staging),
+                        " ".join(cmd) if RUNNER == "systemd" else cmd, port, log_path)
     if not wait_port(port, timeout=20):
         raise DeployError("测试环境启动失败（端口 %d 未监听），见 staging.log" % port)
     return "测试环境已启动：127.0.0.1:%d" % port
@@ -761,6 +776,31 @@ def backup_step(target, workdir):
     return str(dest), "首次部署，无上一版本"
 
 
+def _start_production(runner, target, prod, log_path):
+    port = target["port"]
+    cmd = service_command(target, prod, port)
+    if port_listening(port):
+        raise DeployError("生产端口 %d 已被占用" % port)
+    runner.start(service_name("prod", target), str(prod),
+                 " ".join(cmd) if RUNNER == "systemd" else cmd, port, str(log_path))
+    if not wait_port(port, timeout=20):
+        raise DeployError("生产服务启动失败（端口 %d 未监听），见 %s" % (port, log_path))
+
+
+def _stop_previous_production(runner, target, prod):
+    legacy = "prod-%s" % target["slug"]
+    name = service_name("prod", target)
+    port = target["port"]
+    owns_legacy = runner.owns(legacy, prod, port)
+    if owns_legacy:
+        runner.stop(legacy)
+    if runner.owns(name, prod, port):
+        runner.stop(name)
+    if port_listening(port):
+        raise DeployError("生产端口 %d 已被占用" % port)
+    return legacy if owns_legacy else None
+
+
 def deploy_step(ctx, target, workdir):
     """Step 7: production deploy. Caller must have checked authorization."""
     kind = target["kind"]
@@ -769,20 +809,72 @@ def deploy_step(ctx, target, workdir):
     if kind == "self":
         return self_deploy(ctx, target, workdir)
     prod = Path(target["target_path"]) / "prod"
-    staging = Path(workdir) / "staging"
+    runner = ctx["runner"]
+    legacy = _stop_previous_production(runner, target, prod)
     if prod.exists():
         shutil.rmtree(prod)
     shutil.copytree(Path(workdir) / "build", prod)
-    cmd = service_command(target, str(prod), target["port"])
-    log_path = str(Path(workdir) / "prod.log")
-    name = "prod-%s" % target["slug"]
-    if RUNNER == "systemd":
-        ctx["runner"].start(name, str(prod), " ".join(cmd), target["port"], log_path)
-    else:
-        ctx["runner"].start(name, str(prod), cmd, target["port"], log_path)
-    if not wait_port(target["port"], timeout=20):
-        raise DeployError("生产服务启动失败（端口 %d 未监听），见 prod.log" % target["port"])
+    _start_production(runner, target, prod, Path(workdir) / "prod.log")
+    if legacy:
+        runner.remove(legacy)
     return "生产服务已启动：127.0.0.1:%d" % target["port"]
+
+
+def recover_legacy_production():
+    """Restore missing listeners from previously delivered production artifacts."""
+    from . import db as dbmod
+
+    with dbmod.db() as db:
+        targets = db.execute(
+            "SELECT t.* FROM deploy_targets t WHERE t.kind IN ('static','python') AND EXISTS "
+            "(SELECT 1 FROM deploy_runs r WHERE r.target_id=t.id AND r.status='success')"
+        ).fetchall()
+    runner = get_runner()
+    if RUNNER == "systemd":
+        _remove_completed_staging(runner)
+    recovered = []
+    for target in targets:
+        with _target_lock(target["id"]):
+            try:
+                with dbmod.db() as db:
+                    row = db.execute(
+                        "SELECT r.* FROM deploy_runs r JOIN deploy_targets t ON t.id=r.target_id "
+                        "WHERE t.id=? AND t.status<>'rolled_back' AND (r.status IN "
+                        "('running','success','rolled_back','awaiting_verification') OR "
+                        "(r.status='failed' AND r.step_index>=?)) ORDER BY r.id DESC LIMIT 1",
+                        (target["id"], STEPS.index("deploy"))).fetchone()
+                if not row or row["status"] != "success" or not row["authorized_by"]:
+                    continue
+                evidence = json.loads(row["evidence_json"] or "{}")
+                port = target["port"]
+                url = "http://127.0.0.1:%d/" % port
+                if (evidence.get("prod_url") != url or evidence.get("prod_service_name")
+                        or port_listening(port)):
+                    continue
+                workdir = Path(target["target_path"])
+                if workdir.resolve() != DEPLOY_ROOT.resolve() / str(target["project_id"]) / target["slug"]:
+                    continue
+                prod = workdir / "prod"
+                if not prod.is_dir() or prod.is_symlink():
+                    continue
+                name = service_name("prod", target)
+                if runner.active(name) or runner.owns("prod-%s" % target["slug"], prod, port):
+                    continue
+                try:
+                    _start_production(runner, target, prod, workdir / "prod-recovery.log")
+                    verify_step({}, target, workdir, url.rstrip("/"))
+                except Exception:
+                    runner.stop(name)
+                    runner.remove(name)
+                    raise
+                evidence["prod_service_name"] = name
+                with dbmod.db() as db:
+                    _save_run(db, row["id"], evidence=evidence)
+                recovered.append(name)
+            except Exception as e:
+                print("生产服务恢复失败（项目 %d，站点 %s）：%s" %
+                      (target["project_id"], target["slug"], e), flush=True)
+    return recovered
 
 
 def _launch_detached_helper(helper, tag):
@@ -884,17 +976,55 @@ def self_deploy(ctx, target, workdir):
     return "自部署助手已启动（%s）：2 秒后替换代码并重启 ONE-OS，重启后由启动检查完成验证" % launcher
 
 
-def _stop_staging_for_run(db, target_id):
-    """Stop the staging unit left behind by a self-deploy run (defect 2:
-    the normal end-of-run cleanup never runs for self-deploys, because
-    the worker thread exits early at the deploy step). Safe to call
-    repeatedly: systemctl stop on an inactive unit is a no-op, and the
-    subprocess runner ignores unknown names."""
+def _stop_staging(runner, target, evidence):
+    if target["kind"] == "n8n_workflow":
+        return False
+    match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)/", evidence.get("staging_url") or "")
+    if not match:
+        return False
+    port = int(match[1])
+    directory = Path(target["target_path"]) / "staging"
+    name = evidence.get("staging_service_name")
+    if name == service_name("pre", target):
+        names = (name,)
+    elif not name:
+        names = ("staging-%s" % target["slug"], "pre-%s" % target["slug"])
+    else:
+        return False
+    stopped = False
+    for name in names:
+        if runner.owns(name, directory, port):
+            runner.stop(name)
+            runner.remove(name)
+            stopped = True
+    return stopped
+
+
+def _remove_completed_staging(runner):
+    """Discard finished systemd staging units that could restart on reboot."""
+    from . import db as dbmod
+
+    with dbmod.db() as db:
+        targets = db.execute("SELECT * FROM deploy_targets WHERE kind<>'n8n_workflow'").fetchall()
+    for target in targets:
+        with _target_lock(target["id"]):
+            try:
+                with dbmod.db() as db:
+                    row = db.execute("SELECT status,evidence_json FROM deploy_runs "
+                                     "WHERE target_id=? ORDER BY id DESC LIMIT 1",
+                                     (target["id"],)).fetchone()
+                if row and row["status"] in ("success", "failed", "rolled_back"):
+                    _stop_staging(runner, target, json.loads(row["evidence_json"] or "{}"))
+            except Exception as e:
+                print("测试服务清理失败（目标 %d）：%s" % (target["id"], e), flush=True)
+
+
+def _stop_staging_for_run(db, target_id, evidence):
+    """Clean up after self-deploy, whose worker exits at the deploy step."""
     try:
-        t = db.execute("SELECT slug FROM deploy_targets WHERE id=?", (target_id,)).fetchone()
+        t = db.execute("SELECT * FROM deploy_targets WHERE id=?", (target_id,)).fetchone()
         if t:
-            get_runner().stop("staging-%s" % t["slug"])
-            return True
+            return _stop_staging(get_runner(), t, evidence)
     except Exception:
         pass
     return False
@@ -921,12 +1051,12 @@ def reconcile_self_deploys():
                   "('awaiting_verification','rolled_back')").fetchall()
         for row in rows:
             row = dict(row)
-            staging_stopped = _stop_staging_for_run(db, row["target_id"])
             evidence = json.loads(row["evidence_json"] or "{}")
             steps = json.loads(row["steps_json"] or "[]")
             result_file = evidence.get("self_result_file") or evidence.get("self_rollback_result_file")
             if not result_file:
                 continue
+            staging_stopped = _stop_staging_for_run(db, row["target_id"], evidence)
             # Route 09 defect 1 (reconcile side): distinguish "helper
             # not finished yet" (missing file -- keep waiting) from
             # "helper wrote an unusable file" (fail the run loudly).
@@ -1075,6 +1205,12 @@ def n8n_deploy(ctx, target, workdir):
 # ---- driver ----
 _sem = threading.Semaphore(MAX_CONCURRENT_DEPLOYS)
 _locks = {}
+_staging_start_lock = threading.Lock()
+
+
+def _target_lock(target_id):
+    # The post-deploy check can roll back within the same worker.
+    return _locks.setdefault(target_id, threading.RLock())
 
 
 def create_target(c, project_id, kind, name, source_asset_id):
@@ -1215,8 +1351,7 @@ def execute_run(run_id, resume_from=0, authorized_by=""):
     runner = get_runner()
     ctx = {"runner": runner, "staging_port": 0, "n8n": None,
            "n8n_workflow_id": evidence.get("n8n_workflow_id"), "source_asset_id": source_asset_id}
-    lock = _locks.setdefault(target["id"], threading.Lock())
-    with lock:
+    with _target_lock(target["id"]):
         with _sem:
             _execute(run_id, target, workdir, ctx, steps, evidence,
                      resume_from, authorized_by)
@@ -1237,9 +1372,15 @@ def _execute(run_id, target, workdir, ctx, steps, evidence,
             elif step == "tests":
                 detail = tests_step(target, workdir, files or _list_build(workdir))
             elif step == "staging":
-                if kind != "n8n_workflow" and not ctx["staging_port"]:
-                    ctx["staging_port"] = free_port(exclude=[target["port"]])
-                detail = staging_step(ctx, target, workdir, files)
+                if kind != "n8n_workflow":
+                    with _staging_start_lock:
+                        with dbmod.db() as db:
+                            reserved = [r["port"] for r in db.execute("SELECT port FROM deploy_ports")]
+                        ctx["staging_port"] = free_port(exclude=[target["port"], *reserved])
+                        detail = staging_step(ctx, target, workdir, files)
+                    evidence["staging_service_name"] = service_name("pre", target)
+                else:
+                    detail = staging_step(ctx, target, workdir, files)
                 evidence["staging_url"] = ("http://127.0.0.1:%d/" % ctx["staging_port"]
                                            if ctx["staging_port"] else "")
                 if ctx.get("n8n_workflow_id"):
@@ -1261,6 +1402,8 @@ def _execute(run_id, target, workdir, ctx, steps, evidence,
                 detail = deploy_step(ctx, target, workdir)
                 evidence["prod_url"] = ("http://127.0.0.1:%d/" % target["port"]
                                         if kind in ("static", "python") else "")
+                if kind in ("static", "python"):
+                    evidence["prod_service_name"] = service_name("prod", target)
                 if kind == "self":
                     # The restart kills this process; the boot check
                     # finalizes steps 8-9 from the helper's result file.
@@ -1335,7 +1478,7 @@ def _execute(run_id, target, workdir, ctx, steps, evidence,
             pass
     # stop the staging service once the run is done
     try:
-        ctx["runner"].stop("staging-%s" % target["slug"])
+        _stop_staging(ctx["runner"], target, evidence)
     except Exception:
         pass
 
@@ -1354,6 +1497,14 @@ def _run_version(run_id):
 
 def rollback_run(run_id):
     """Restore the backup point recorded by the run."""
+    from . import db as dbmod
+    with dbmod.db() as db:
+        target_id = _run_row(db, run_id)["target_id"]
+    with _target_lock(target_id):
+        return _rollback_run(run_id)
+
+
+def _rollback_run(run_id):
     from . import db as dbmod
     with dbmod.db() as db:
         row = _run_row(db, run_id)
@@ -1404,25 +1555,21 @@ def rollback_run(run_id):
     else:
         prod_backup = Path(backup) / "prod"
         prod = Path(target["target_path"]) / "prod"
-        try:
-            runner.stop("prod-%s" % target["slug"])
-        except Exception:
-            pass
+        legacy = _stop_previous_production(runner, target, prod)
         if prod.exists():
             shutil.rmtree(prod)
         if prod_backup.exists():
             shutil.copytree(prod_backup, prod)
-            cmd = service_command(target, str(prod), target["port"])
-            log_path = str(Path(target["target_path"]) / "prod.log")
-            if RUNNER == "systemd":
-                runner.start("prod-%s" % target["slug"], str(prod), " ".join(cmd), target["port"], log_path)
-            else:
-                runner.start("prod-%s" % target["slug"], str(prod), cmd, target["port"], log_path)
-            if not wait_port(target["port"], timeout=20):
-                raise DeployError("回滚后服务启动失败")
+            _start_production(runner, target, prod, Path(target["target_path"]) / "prod.log")
+            evidence["prod_service_name"] = service_name("prod", target)
             note = "已恢复上一版本并重启"
         else:
+            name = service_name("prod", target)
+            if runner.owns(name, prod, target["port"]):
+                runner.remove(name)
             note = "上一版本不存在，已停止并清空生产目录"
+        if legacy:
+            runner.remove(legacy)
     with dbmod.db() as db:
         _save_run(db, run_id, status="rolled_back", evidence=evidence, finished=True)
         db.execute("UPDATE deploy_targets SET status='rolled_back' WHERE id=?", (target["id"],))

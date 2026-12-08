@@ -56,6 +56,11 @@ async def life(app):
             if reaped: print('test-env reclaimed: %s' % ', '.join(reaped), flush=True)
         except Exception as e:
             print('test-env reclaim failed:', e, flush=True)
+        try:
+            recovered = deploy.recover_legacy_production()
+            if recovered: print('production services recovered: %s' % ', '.join(recovered), flush=True)
+        except Exception as e:
+            print('production service recovery failed:', e, flush=True)
         for _attempt in range(5):
             time.sleep(5 if _attempt == 0 else 30)
             try: pending = deploy.reconcile_self_deploys()

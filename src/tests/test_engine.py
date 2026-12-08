@@ -348,6 +348,11 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat, policy):
         def stop(self, name):
             services.pop(name, None)
 
+        remove = stop
+
+        def owns(self, name, workdir, port):
+            return services.get(name) == (port, Path(workdir))
+
     # Exercise the real deploy pipeline with an in-process HTTP boundary.
     services = {}
 
@@ -365,7 +370,7 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat, policy):
     mp = env["mp"]
     ports = iter(range(18100, 18110))
     mp.setattr(deploy, "free_port", lambda exclude=(): next(ports))
-    mp.setattr(deploy, "wait_port", lambda port, timeout: any(p == port for p, _ in services.values()))
+    mp.setattr(deploy, "port_listening", lambda port: any(p == port for p, _ in services.values()))
     mp.setattr(deploy, "get_runner", FileRunner)
     mp.setattr(deploy, "http_get", get)
     mp.setattr(evolution, "auto_post_deploy", lambda *args: None)
