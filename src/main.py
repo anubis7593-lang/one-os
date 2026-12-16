@@ -1,10 +1,10 @@
 import os, secrets, base64, binascii, json, time, uuid, threading, re, hashlib
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, Depends
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
@@ -16,7 +16,7 @@ from . import maf
 from . import linkfetch
 from . import media as _media
 import tempfile
-from . import n8n_client
+from . import n8n_client, e02_sync
 from . import codex_client
 from . import review
 from . import conflict
@@ -26,6 +26,7 @@ from . import dispatch
 from . import evolution
 from . import automation
 from . import chat_router
+from . import social_drafts
 @asynccontextmanager
 async def life(app):
     init()
@@ -99,7 +100,12 @@ def auth(r:Request):
     token=os.getenv('ONE_TOKEN','')
     if token and not secrets.compare_digest(r.headers.get('X-One-Token',''),token): raise HTTPException(401,'访问令牌错误')
     if r.method not in ('GET','HEAD') and r.headers.get('content-type','').split(';')[0]!='application/json': raise HTTPException(415,'需要 JSON')
-    if r.headers.get('origin') and r.headers['origin'] != str(r.base_url).rstrip('/'): raise HTTPException(403,'跨站请求被拒绝')
+    origin = r.headers.get('origin')
+    # Browser origins contain scheme and authority, never a proxy mount path.
+    base = r.base_url
+    if origin and origin != f'{base.scheme}://{base.netloc}': raise HTTPException(403,'跨站请求被拒绝')
+app.include_router(social_drafts.router, dependencies=[Depends(auth)])
+
 @app.get('/')
 def home(): return FileResponse(STATIC/'index.html')
 class Project(BaseModel):
@@ -267,6 +273,10 @@ def dashboard_detail(project_id: Optional[int] = None):
         return {
             'project_id': selected_id,
             'tasks': rows(c, 'SELECT status FROM tasks WHERE project_id=? ORDER BY id', (selected_id,)),
+            # Bounded display fields; never include task results or private artifacts.
+            'task_rows': rows(c, 'SELECT id,title,dept,status,assignee,review_stage '
+                              'FROM tasks WHERE project_id=? ORDER BY id DESC LIMIT 50',
+                              (selected_id,)),
             'events': _project_events(c, selected_id),
         }
 
@@ -652,6 +662,62 @@ def download(p:int,i:int):
         return Response(a['content'],media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(a['name'],safe=''),'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
 
 
+class ProductBackground(BaseModel):
+    product: str = Field(min_length=4, max_length=11_184_812)
+    background: str = Field(min_length=4, max_length=11_184_812)
+    cleanup_mask: Optional[str] = Field(default=None, min_length=4, max_length=11_184_812)
+    product_mask: Optional[str] = Field(default=None, min_length=4, max_length=11_184_812)
+    repair_plate: Optional[str] = Field(default=None, min_length=4, max_length=11_184_812)
+    cleanup_direction: Literal['horizontal','vertical','auto','plate'] = 'horizontal'
+    shadow_mode: Literal['off','contact'] = 'off'
+    # Native output pixels, following the compositor's 4096-pixel edge limit.
+    offset_x: int = Field(default=0, strict=True, ge=-4095, le=4095, description='右移为正')
+    offset_y: int = Field(default=0, strict=True, ge=-4095, le=4095, description='下移为正')
+
+
+@app.post('/api/projects/{p}/product-background', dependencies=[Depends(auth)])
+def product_background(p: int, image: ProductBackground):
+    """Synchronous, local image processing; no AI, asset writes, or publication."""
+    with db() as c:
+        project(c, p)
+    try:
+        from .product_images import MAX_BYTES, ProductImageError, replace_background
+        from .scene_cleanup import SceneCleanupError, cleanup_scene
+    except ImportError:
+        raise HTTPException(503, '当前实例没有安装本地图像组件 Pillow。') from None
+    try:
+        product = base64.b64decode(image.product, validate=True)
+        scene = base64.b64decode(image.background, validate=True)
+        if image.repair_plate is not None and image.cleanup_direction != 'plate':
+            raise HTTPException(422, '仅空景底图修复支持上传空景底图。')
+        if image.cleanup_direction == 'plate':
+            if image.cleanup_mask is None or image.repair_plate is None:
+                raise HTTPException(422, '空景底图修复需要黑白蒙版和空景底图。')
+            mask = base64.b64decode(image.cleanup_mask, validate=True)
+            plate = base64.b64decode(image.repair_plate, validate=True)
+            scene = cleanup_scene(scene, mask, method='plate', repair_plate=plate)
+        elif image.cleanup_direction == 'auto':
+            if image.cleanup_mask is not None:
+                raise HTTPException(422, '自动清景和手工蒙版不能同时使用。')
+            scene = cleanup_scene(scene, None, method='auto')
+        elif image.cleanup_mask is not None:
+            mask = base64.b64decode(image.cleanup_mask, validate=True)
+            scene = cleanup_scene(scene, mask, method=image.cleanup_direction)
+        if image.cleanup_direction == 'plate' and len(scene) > MAX_BYTES:
+            raise HTTPException(422, '修补后的无损背景超过 8 MiB 处理上限，请改用较小尺寸的同机位背景与空景副本；商品图无需缩放。')
+        subject = base64.b64decode(image.product_mask, validate=True) if image.product_mask is not None else None
+        output = replace_background(product, scene, product_mask=subject, shadow_mode=image.shadow_mode,
+                                    offset_x=image.offset_x, offset_y=image.offset_y)
+    except (ProductImageError, SceneCleanupError) as e:
+        raise HTTPException(422, str(e)) from None
+    except (ValueError, binascii.Error):
+        raise HTTPException(422, '无法读取图片数据。') from None
+    return Response(output, media_type='image/png', headers={
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
+        'Content-Disposition': 'inline; filename="product-background.png"',
+    })
+
+
 # ---- auto-dispatch: one sentence in, a finished task out ----
 # The switchboard takes a one-sentence instruction, creates a project
 # from a task template, assigns departments and employees, executes,
@@ -676,20 +742,43 @@ def dispatch_create(b:DispatchCreate):
             raise HTTPException(422,str(e)) from None
     threading.Thread(target=dispatch.run_dispatch,args=(rid,),daemon=True).start()
     return {'run_id':rid,'project_id':pid,'template':tmpl,'status':'running'}
+_dispatch_site_view = (
+    "SELECT r.*, d.status AS site_status, d.project_id AS site_project_id, "
+    "d.evidence_json AS site_evidence FROM dispatch_runs r "
+    "LEFT JOIN deploy_runs d ON r.site_deploy_run_id=d.id"
+)
+
+
+def _dispatch_site_result(row):
+    result=dict(row)
+    evidence=result.pop('site_evidence',None)
+    if result.get('site_status')=='success':
+        url=deploy.deployed_url(evidence)
+        if url:
+            result.update(deliver_url=url,error='')
+    elif result.get('site_status')=='failed':
+        result['error']='成品未上线，请查看部署记录 #%s' % result['site_deploy_run_id']
+    elif result.get('site_status') in ('running','awaiting_verification'):
+        result['error']='部署处理中（记录 #%s）' % result['site_deploy_run_id']
+    return result
+
+
 @app.get('/api/dispatch/runs',dependencies=[Depends(auth)])
 def dispatch_runs(project_id:Optional[int]=None):
     with db() as c:
         if project_id is not None:
             project(c,project_id)
-            return {'runs':rows(c,'SELECT * FROM dispatch_runs WHERE project_id=? ORDER BY id DESC LIMIT 50',(project_id,))}
-        return {'runs':rows(c,'SELECT * FROM dispatch_runs ORDER BY id DESC LIMIT 50')}
+            records=c.execute(_dispatch_site_view+' WHERE r.project_id=? ORDER BY r.id DESC LIMIT 50',(project_id,))
+        else:
+            records=c.execute(_dispatch_site_view+' ORDER BY r.id DESC LIMIT 50')
+        return {'runs':[_dispatch_site_result(r) for r in records]}
 @app.get('/api/dispatch/runs/{rid}',dependencies=[Depends(auth)])
 def dispatch_run(rid:int):
     with db() as c:
-        r=c.execute('SELECT * FROM dispatch_runs WHERE id=?',(rid,)).fetchone()
+        r=c.execute(_dispatch_site_view+' WHERE r.id=?',(rid,)).fetchone()
         if not r: raise HTTPException(404,'派单记录不存在')
         steps=rows(c,'SELECT * FROM dispatch_steps WHERE run_id=? ORDER BY id',(rid,))
-        return {'run':dict(r),'steps':steps}
+        return {'run':_dispatch_site_result(r),'steps':steps}
 @app.post('/api/dispatch/runs/{rid}/cancel',dependencies=[Depends(auth)])
 def dispatch_cancel(rid:int):
     with db() as c:
@@ -732,7 +821,7 @@ class ProjectBudgetSet(BaseModel):
 def project_budget_get(p:int):
     with db() as c:
         project(c,p)
-        return dispatch.project_budget(c,p)
+        return dispatch.project_budget_view(c,p)
 @app.post('/api/projects/{p}/budget',dependencies=[Depends(auth)])
 def project_budget_set(p:int,b:ProjectBudgetSet):
     with db() as c:
@@ -806,7 +895,72 @@ class EvoGate(BaseModel): build_dir:str
 class EvoDiagnose(BaseModel): test_name:str; test_code:str; old_files:dict={}; new_files:dict={}
 class EvoPostDeploy(BaseModel): project_id:int; deploy_run_id:int; test_name:str=''; test_code:str=''; old_files:dict={}; new_files:dict={}; probe:bool=True
 class EvoAutoRollback(BaseModel): project_id:int; deploy_run_id:int
-class EvoE02Schedule(BaseModel): project_id:int; base_url:str=''; interval_hours:int=6
+class EvoE02Schedule(BaseModel):
+    project_id: int = Field(gt=0)
+    base_url: str = Field(default='',max_length=200)
+    interval_hours: int = Field(default=6,ge=1,le=24)
+
+
+class EvoE02Sync(BaseModel):
+    project_id: int = Field(gt=0)
+    run_no: str = Field(min_length=1,max_length=100)
+    workflow_id: str = Field(min_length=1,max_length=100)
+
+
+@app.post('/api/evolution/e02/schedule',dependencies=[Depends(auth)],status_code=201)
+def evolution_e02_schedule(b: EvoE02Schedule):
+    # Only create a local unverified draft; no outbound request or activation.
+    base=(b.base_url or os.getenv('ONE_AUTOMATION_BASE_URL','') or 'http://127.0.0.1:8088').rstrip('/')
+    try:
+        u=urlsplit(base)
+        if (u.scheme not in ('http','https') or not u.hostname or u.username or u.password
+                or u.query or u.fragment or any(ch.isspace() for ch in base)):
+            raise ValueError
+        _=u.port
+    except ValueError:
+        raise HTTPException(422,'填写 ONE OS 的 HTTP(S) 地址，不含凭据、查询参数或片段。') from None
+    config=n8n_client.e02_sync_workflow(base,b.project_id,b.interval_hours,
+                                       name='E02 故障同步（每 %d 小时）'%b.interval_hours)
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        project(c,b.project_id)
+        row=c.execute("SELECT id FROM n8n_templates WHERE project_id=? AND name=? "
+                      "AND source_workflow_id IS NULL AND verified=0",(b.project_id,config['name'])).fetchone()
+        if row:
+            tid=row['id']
+            c.execute('UPDATE n8n_templates SET definition_json=? WHERE id=?',
+                      (json.dumps(config,ensure_ascii=False),tid))
+        else:
+            tid=c.execute('INSERT INTO n8n_templates(project_id,name,description,definition_json) VALUES(?,?,?,?)',
+                          (b.project_id,config['name'],'本地草稿，尚未连接或激活',json.dumps(config,ensure_ascii=False))).lastrowid
+    return {'id':tid,'verified':False,'activated':False,'workflow':config}
+
+
+@app.post('/api/evolution/e02/sync-failures',dependencies=[Depends(auth)])
+def evolution_e02_sync(b: EvoE02Sync):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        project(c,b.project_id)
+        try:
+            run=automation.get_run(c,b.run_no)
+        except LookupError:
+            raise HTTPException(404,'门禁执行记录不存在。') from None
+        linked=c.execute('SELECT 1 FROM n8n_links WHERE project_id=? AND workflow_id=?',
+                         (b.project_id,b.workflow_id)).fetchone()
+        if (run['project_id']!=b.project_id or run['workflow_id']!=b.workflow_id
+                or run['trigger']!='automation' or not linked):
+            raise HTTPException(403,'工作流或执行记录不属于此项目。')
+        if (run['status'] not in automation.ACTIVE_STATUSES or
+                json.loads(run['gate_json'] or '{}').get('decision')!='allow' or automation.emergency_stopped(c)):
+            raise HTTPException(409,'当前执行未通过门禁，或已停止。')
+        try:
+            evolution.require_enabled(c,'E02')
+            result=e02_sync.sync_failures(c,b.project_id)
+            e02_sync.record_receipt(c,run,result)
+            return result
+        except ValueError as e:
+            raise HTTPException(422,str(e)) from None
+
 @app.get('/api/rules/{rule_id}/versions',dependencies=[Depends(auth)])
 def rule_versions(rule_id:int):
     with db() as c: return evolution.list_rule_versions(c,rule_id)
@@ -1151,10 +1305,34 @@ def n8n_template_create(b:N8nTemplateCreate):
     return {'id':i,'verified':0}
 @app.post('/api/n8n/templates/{tid}/verify',dependencies=[Depends(auth)])
 def n8n_template_verify(tid:int):
-    client=_n8n_client()
     with db() as c:
         t=c.execute('SELECT * FROM n8n_templates WHERE id=?',(tid,)).fetchone()
         if not t: raise HTTPException(404,'模板不存在')
+        if not t['source_workflow_id']: raise HTTPException(422,'本地草稿没有来源工作流，不可标为已验证')
+        is_e02=e02_sync.is_sync_template(t['definition_json'])
+        if is_e02:
+            # Re-validation must not leave an old success on a missing/failed receipt.
+            if t['verified']:
+                c.execute("UPDATE n8n_templates SET verified=0,verified_at='' WHERE id=?",(tid,))
+            linked=c.execute("SELECT 1 FROM n8n_links WHERE project_id=? AND workflow_id=?",
+                             (t['project_id'],t['source_workflow_id'])).fetchone()
+    if is_e02 and not linked:
+        raise HTTPException(422,'E02 待验证：来源工作流未关联到该项目。')
+    client=_n8n_client()
+    if is_e02:
+        # Do not hide a newer failed or pending execution behind an old success.
+        try: data=client.list_executions(workflow_id=t['source_workflow_id'],status=None,limit=1)
+        except (n8n_client.N8nError,ValueError):
+            raise HTTPException(502,'E02 待验证：无法读取来源工作流的最新执行。') from None
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            try: e02_sync.verify_receipt(c,t,data)
+            except ValueError as e: raise HTTPException(422,str(e)) from None
+            changed=c.execute("UPDATE n8n_templates SET verified=1,verified_at=CURRENT_TIMESTAMP "
+                              "WHERE id=? AND project_id=? AND source_workflow_id=? AND definition_json=?",
+                              (tid,t['project_id'],t['source_workflow_id'],t['definition_json'])).rowcount
+            if not changed: raise HTTPException(409,'E02 模板已改变，请重新验证。')
+        return {'ok':True,'verified':1}
     try: data=client.list_executions(workflow_id=t['source_workflow_id'],status='success',limit=1)
     except n8n_client.N8nError as e: raise HTTPException(502,str(e)) from None
     if not (data.get('data') or []): raise HTTPException(422,'该模板来源工作流尚无成功执行记录，无法标记为已验证')
@@ -1162,12 +1340,13 @@ def n8n_template_verify(tid:int):
     return {'ok':True,'verified':1}
 @app.post('/api/n8n/templates/{tid}/use',dependencies=[Depends(auth)],status_code=201)
 def n8n_template_use(tid:int,b:N8nTemplateUse):
-    client=_n8n_client()
     with db() as c:
         project(c,b.project_id)
         t=c.execute('SELECT * FROM n8n_templates WHERE id=?',(tid,)).fetchone()
         if not t: raise HTTPException(404,'模板不存在')
-        if not t['verified']: raise HTTPException(422,'该模板尚未验证，不能跨项目复用')
+        if not t['source_workflow_id'] or not t['verified']:
+            raise HTTPException(422,'该模板尚未绑定真实来源并验证，不能复用')
+    client=_n8n_client()
     definition=json.loads(t['definition_json'])
     payload={'name':b.name or (t['name']+'（副本）'),'nodes':definition.get('nodes') or [],'connections':definition.get('connections') or {},'settings':definition.get('settings') or {}}
     for n in payload['nodes']:
@@ -1283,84 +1462,102 @@ def auto_retry(run_no:str):
         try: return {'run':automation.retry_run(c,run_no)}
         except LookupError as e: raise HTTPException(404,str(e)) from None
         except ValueError as e: _auto_err(e)
+def _pending_trigger(c, run_no, body):
+    project(c,body.project_id)
+    try: run=automation.get_run(c,run_no)
+    except LookupError as e: raise HTTPException(404,str(e)) from None
+    if run['project_id']!=body.project_id: raise HTTPException(404,'执行不存在于该项目')
+    if run['status']!='pending': raise HTTPException(409,'该执行不在待触发状态（当前：%s）'%run['status'])
+    if str(run['workflow_id'])!=str(body.workflow_id): raise HTTPException(422,'执行号与工作流不匹配')
+    _n8n_link(c,body.project_id,body.workflow_id)
+    return run
+
+
+def _trigger_denial(c, project_id):
+    if automation.emergency_stopped(c):
+        return '紧急停止已启用，暂不执行'
+    project_limit=dispatch.project_budget(c,project_id)
+    global_limit=dispatch.read_budget()
+    if project_limit['remaining']<=0:
+        return '项目预算已用完（已用 %d / 上限 %d）'%(project_limit['used'],project_limit['budget_total'])
+    if global_limit.get('total') and int(global_limit.get('used',0))>=int(global_limit['total']):
+        return '全局预算已用完（已用 %d / 总额 %d）'%(global_limit['used'],global_limit['total'])
+    return ''
+
+
+def _record_trigger_denial(c, project_id, run_no, reason):
+    c.execute("UPDATE n8n_runs SET last_error=?,updated=CURRENT_TIMESTAMP WHERE run_no=? AND status='pending'",
+              (reason,run_no))
+    event(c,project_id,'自动化执行 %s 触发前复查未通过：%s'%(run_no,reason))
+
+
 @app.post('/api/automation/runs/{run_no}/trigger',dependencies=[Depends(auth)])
 def auto_trigger(run_no:str,b:AutoTrigger):
-    # ONE-OS 侧的门禁触发：先过门禁（已有执行号就复用它的幂等键），放行后
-    # 才调 n8n Webhook；执行保持 running，等工作流回写 complete。
-    client=_n8n_client()
+    # Metadata is read before reserving a send. No network call holds a DB lock.
     with db() as c:
-        project(c,b.project_id)
-        try: r=automation.get_run(c,run_no)
-        except LookupError as e: raise HTTPException(404,str(e)) from None
-        if r['status']!='pending': raise HTTPException(409,'该执行不在待触发状态（当前：%s）'%r['status'])
-        if str(r['workflow_id'])!=str(b.workflow_id): raise HTTPException(422,'执行号与工作流不匹配')
-        # 统一门禁（触发时复查）：执行行是建行时过门禁的，建行与触发之间
-        # 可能已启用紧急停止或预算已用完；触发是新一次执行，必须现查。
-        # 只复查紧急停止 + 预算，不复查并发（本行自己就占一个并发槽）。
-        _deny=''
-        if automation.emergency_stopped(c):
-            _deny='紧急停止已启用，暂不执行'
+        _pending_trigger(c,run_no,b)
+        denial=_trigger_denial(c,b.project_id)
+        if denial: _record_trigger_denial(c,b.project_id,run_no,denial)
+    if denial: raise HTTPException(422,'触发前门禁复查未通过：'+denial)
+    client=_n8n_client()
+    try: wf=client.get_workflow(b.workflow_id)
+    except n8n_client.N8nError as e: raise HTTPException(502,str(e)) from None
+    if not n8n_client.Client.webhook_info(wf):
+        raise HTTPException(422,'该工作流没有 Webhook 触发器')
+
+    # Recheck authorization/stop/budget and publish the claim before POST.
+    # Concurrent requests for this run cannot both claim the same pending row.
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        run=_pending_trigger(c,run_no,b)
+        denial=_trigger_denial(c,b.project_id)
+        if denial:
+            _record_trigger_denial(c,b.project_id,run_no,denial)
         else:
-            _pb=dispatch.project_budget(c,r['project_id'])
-            _gb=dispatch.read_budget()
-            if _pb['remaining']<=0:
-                _deny='项目预算已用完（已用 %d / 上限 %d）'%(_pb['used'],_pb['budget_total'])
-            elif _gb.get('total') and int(_gb.get('used',0))>=int(_gb['total']):
-                _deny='全局预算已用完（已用 %d / 总额 %d）'%(_gb['used'],_gb['total'])
-        if _deny:
-            # 拒绝结论要落库：随后抛 422 会回滚当前事务，用独立连接写。
-            from .db import db as _db2
-            with _db2() as _c2:
-                _c2.execute("UPDATE n8n_runs SET last_error=?,updated=CURRENT_TIMESTAMP WHERE run_no=?",(_deny,run_no))
-                event(_c2,r['project_id'],'自动化执行 %s 触发前复查未通过：%s'%(run_no,_deny))
-            raise HTTPException(422,'触发前门禁复查未通过：'+_deny)
-        try: wf=client.get_workflow(b.workflow_id)
-        except n8n_client.N8nError as e: raise HTTPException(502,str(e)) from None
-        info=n8n_client.Client.webhook_info(wf)
-        if not info: raise HTTPException(422,'该工作流没有 Webhook 触发器')
-        payload=dict(b.payload or {})
-        payload['idempotency_key']=r['idempotency_key']
-        payload['run_no']=run_no
-        try: st,body=client.trigger_webhook(wf,payload)
-        except n8n_client.N8nError as e:
-            with db() as c2:
-                c2.execute("UPDATE n8n_runs SET status='error',last_error=?,updated=CURRENT_TIMESTAMP WHERE run_no=?",('触发异常：%s'%str(e)[:400],run_no))
-                event(c2,b.project_id,'自动化执行 %s 触发失败：%s'%(run_no,str(e)[:200]))
-            raise HTTPException(502,str(e)) from None
-        if not (200<=st<300):
-            with db() as c2:
-                c2.execute("UPDATE n8n_runs SET status='error',last_error=?,updated=CURRENT_TIMESTAMP WHERE run_no=?",('webhook 返回 HTTP %s'%st,run_no))
-                event(c2,b.project_id,'自动化执行 %s 触发失败：webhook 返回 HTTP %s'%(run_no,st))
-            raise HTTPException(502,'触发失败：webhook 返回 HTTP %s'%st)
-        # 路线 02 FIX-6：Webhook 是 lastNode 模式（模板定死），工作流的
-        # complete 回写发生在 webhook 返回之前；此处无条件写 running 会把
-        # 刚落库的 success/failed 覆盖回 running，行永远卡住、并发槽永不释放。
-        # 只在仍 pending 时才置 running；已终结的保持原状，返回行实测状态。
-        _n = c.execute("UPDATE n8n_runs SET status='running',last_error='',updated=CURRENT_TIMESTAMP WHERE run_no=? AND status='pending'",(run_no,)).rowcount
-        if _n:
-            event(c,b.project_id,'自动化执行 %s 已触发（工作流 %s），等回写'%(run_no,wf.get('name','')))
-        else:
-            event(c,b.project_id,'自动化执行 %s 触发返回时已回写（不覆盖终结状态）'%run_no)
-        # 路线 06 G9：同步应答型工作流（结论在 webhook 响应里、不回写
-        # complete，如“审核测试判定”）——触发后行永远卡 running，占住并发槽，
-        # 同一工作流的后续门禁全被并发限制挡住。复用审核测试的同一语义：
-        # 响应里能读出 pass/fail 结论时，按结论收尾；读不出结论时保持
-        # running，等工作流自行回写；已终结的不重复收尾。收尾失败不掩盖
-        # 触发本身的结果（best-effort）。
-        try:
-            _v, _vr = conflict._parse_workflow_verdict(body)
-            if _v in ("pass", "fail"):
-                _st = c.execute("SELECT status FROM n8n_runs WHERE run_no=?", (run_no,)).fetchone()
-                if _st and _st[0] in automation.ACTIVE_STATUSES:
-                    automation.complete_run(c, run_no,
-                                            "success" if _v == "pass" else "failed",
-                                            "工作流 %s 结论：%s（%s）" % (wf.get("name") or b.workflow_id,
-                                                                       "通过" if _v == "pass" else "未通过", _vr))
-        except Exception:
-            pass
-    with db() as _c:
-        _final = automation.get_run(_c,run_no)
-    return {'ok':True,'run_no':run_no,'status':_final['status'],'response':body[:2000]}
+            c.execute("UPDATE n8n_runs SET status='running',last_error='',updated=CURRENT_TIMESTAMP WHERE run_no=?",
+                      (run_no,))
+            event(c,b.project_id,'自动化执行 %s 已占用一次触发，正在等待回写'%run_no)
+    if denial: raise HTTPException(422,'触发前门禁复查未通过：'+denial)
+
+    payload=dict(b.payload or {})
+    payload['idempotency_key']=run['idempotency_key']
+    payload['run_no']=run_no
+    body=''
+    uncertain=''
+    try:
+        code,body=client.trigger_webhook(wf,payload)
+    except n8n_client.N8nError:
+        uncertain='送达或响应未核实，不会自动重发'
+    else:
+        if not 200<=code<300: uncertain='Webhook 返回 HTTP %d，执行结果未核实，不会自动重发'%code
+
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        current=automation.get_run(c,run_no)
+        if current['status']=='running':
+            if uncertain:
+                c.execute("UPDATE n8n_runs SET last_error=?,updated=CURRENT_TIMESTAMP WHERE run_no=?",
+                          (uncertain,run_no))
+                event(c,b.project_id,'自动化执行 %s：%s'%(run_no,uncertain))
+            else:
+                # Synchronous verdicts can complete locally; explicit callbacks
+                # already recorded above take precedence over HTTP outcomes.
+                verdict, reason=conflict._parse_workflow_verdict(body)
+                if verdict in ('pass','fail'):
+                    try:
+                        current=automation.complete_run(c,run_no,
+                            'success' if verdict=='pass' else 'failed',
+                            '工作流 %s 结论：%s（%s）'%(wf.get('name') or b.workflow_id,
+                                                         '通过' if verdict=='pass' else '未通过',reason))
+                    except ValueError:
+                        # Do not fake a terminal state if a result fails validation.
+                        current=automation.get_run(c,run_no)
+        status=current['status']
+    if uncertain and status=='running':
+        return JSONResponse({'ok':True,'accepted':True,'run_no':run_no,'status':status,'reason':uncertain},status_code=202)
+    return {'ok':True,'run_no':run_no,'status':status,'response':body[:2000]}
+
+
 @app.post('/api/automation/gated-workflows',dependencies=[Depends(auth)],status_code=201)
 def auto_gated_create(b:AutoGatedCreate):
     client=_n8n_client()
@@ -1409,9 +1606,10 @@ def iterations_overview():
     with db() as c:
         cats=[{'name':r['category'],'total':r['total'],'unresolved':r['unresolved']} for r in rows(c,"SELECT category,COUNT(*) total,SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) unresolved FROM iteration_records GROUP BY category ORDER BY category")]
         covered={r['version_no'] for r in rows(c,'SELECT DISTINCT version_no FROM iteration_records')}
-        uncl=[{'knowledge_id':r['id'],'title':r['title']} for r in rows(c,"SELECT id,title FROM knowledge WHERE project_id=2 AND scope='shared' AND id>=18 ORDER BY id") if r['id'] not in covered]
+        archive=evolution.archive_knowledge(c)
+        uncl=[{'knowledge_id':r['id'],'title':r['title']} for r in archive['entries'] if r['id']>=18 and r['id'] not in covered]
         b=read_budget()
-        return {'status':{'version':_iteration_version(),'budget':b,'counts':{'knowledge':c.execute('SELECT COUNT(*) FROM knowledge').fetchone()[0],'knowledge_shared':c.execute("SELECT COUNT(*) FROM knowledge WHERE project_id=2 AND scope='shared'").fetchone()[0],'employees':c.execute('SELECT COUNT(*) FROM employees').fetchone()[0],'projects':c.execute('SELECT COUNT(*) FROM projects').fetchone()[0],'tasks':c.execute('SELECT COUNT(*) FROM tasks').fetchone()[0],'events':c.execute('SELECT COUNT(*) FROM events').fetchone()[0],'iteration_records':c.execute('SELECT COUNT(*) FROM iteration_records').fetchone()[0],'pending_open':c.execute("SELECT COUNT(*) FROM pending_tasks WHERE status IN ('open','in_progress')").fetchone()[0],'pending_paused':c.execute("SELECT COUNT(*) FROM pending_tasks WHERE status='paused'").fetchone()[0]}},'categories':cats,'unclassified':uncl}
+        return {'status':{'version':_iteration_version(),'budget':b,'archive_status':archive['status'],'archive_project_id':archive['project_id'],'counts':{'knowledge':c.execute('SELECT COUNT(*) FROM knowledge').fetchone()[0],'knowledge_shared':len(archive['entries']),'employees':c.execute('SELECT COUNT(*) FROM employees').fetchone()[0],'projects':c.execute('SELECT COUNT(*) FROM projects').fetchone()[0],'tasks':c.execute('SELECT COUNT(*) FROM tasks').fetchone()[0],'events':c.execute('SELECT COUNT(*) FROM events').fetchone()[0],'iteration_records':c.execute('SELECT COUNT(*) FROM iteration_records').fetchone()[0],'pending_open':c.execute("SELECT COUNT(*) FROM pending_tasks WHERE status IN ('open','in_progress')").fetchone()[0],'pending_paused':c.execute("SELECT COUNT(*) FROM pending_tasks WHERE status='paused'").fetchone()[0]}},'categories':cats,'unclassified':uncl}
 @app.get('/api/iterations/records',dependencies=[Depends(auth)])
 def iterations_records(category:str=''):
     if not category: raise HTTPException(422,'缺少类别')
@@ -2159,12 +2357,22 @@ def deploys_run_get(p:int,rid:int):
 @app.post('/api/projects/{p}/deploys/runs/{rid}/authorize',dependencies=[Depends(auth)])
 def deploys_authorize(p:int,rid:int):
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
         project(c,p)
         r=c.execute('SELECT * FROM deploy_runs WHERE id=? AND project_id=?',(rid,p)).fetchone()
         if not r: raise HTTPException(404,'部署记录不存在')
         if r['status']!='awaiting_authorization': raise HTTPException(409,'该部署不在等待授权状态（当前：%s）'%r['status'])
-        c.execute("UPDATE deploy_runs SET authorized_by='user',status='running' WHERE id=?",(rid,))
-        event(c,p,'用户手动授权部署（记录 %d），继续第 7 步'%rid)
+        if automation.emergency_stopped(c): raise HTTPException(409,'紧急停止已启用，暂不授权部署')
+        stopped=c.execute(
+            "SELECT 1 FROM dispatch_runs d WHERE d.project_id=? AND d.status='cancelled' "
+            "AND (d.site_deploy_run_id=? OR EXISTS "
+            "(SELECT 1 FROM chat_jobs j WHERE j.run_id=d.id AND j.revision_deploy_run_id=?))",
+            (p,rid,rid)).fetchone()
+        if stopped: raise HTTPException(409,'所属派单已取消，不能继续授权')
+        updated=c.execute("UPDATE deploy_runs SET authorized_by='user',status='running' "
+                          "WHERE id=? AND project_id=? AND status='awaiting_authorization'",(rid,p))
+        if updated.rowcount!=1: raise HTTPException(409,'此部署已处理，请刷新')
+        event(c,p,'用户手动授权部署（记录 %d），从第 %d 步继续'%(rid,r['step_index']+1))
     threading.Thread(target=deploy.execute_run,args=(rid,r['step_index'],'user'),daemon=True).start()
     return {'ok':True,'status':'running'}
 @app.post('/api/projects/{p}/deploys/runs/{rid}/rollback',dependencies=[Depends(auth)])

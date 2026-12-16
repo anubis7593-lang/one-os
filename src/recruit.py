@@ -512,8 +512,8 @@ def apply_interim_directors(c, roles):
     numbers, dept, position, state=primary). roles = fused MODELS dict
     (role -> model id). alias = first fused role of the new model
     (sorted), qualifications = that model's fused role labels.
-    Appends the change to appointment_json['history']; writes an event
-    row on the archive project (id 2). Returns the change list."""
+    Appends the change to appointment_json['history'] and records an
+    organization-wide audit event. Returns the change list."""
     by_model = {}
     for role, mid in (roles or {}).items():
         by_model.setdefault(mid, []).append(role)
@@ -553,10 +553,9 @@ def apply_interim_directors(c, roles):
         changes.append({"dept": dept, "position": position, "employee_no": row["employee_no"],
                         "from": old, "to": mid, "changed": True,
                         "alias": alias, "qualifications": quals})
-    c.execute("INSERT INTO events(project_id,body) VALUES (2,?)",
-              ("暂定任命 6 位总监（2026-12-01，非永久，能力待验证）："
-               + "、".join("%s→%s" % (ch["position"], ch["to"])
-                           for ch in changes if ch["changed"]),))
+    _recruit_event(c, "暂定任命 6 位总监（2026-12-01，非永久，能力待验证）："
+                   + "、".join("%s→%s" % (ch["position"], ch["to"])
+                              for ch in changes if ch["changed"]))
     return changes
 
 
@@ -824,10 +823,13 @@ def record_exam_result(c, exam_id, result, evidence, assessor_model_id,
         if ex["simulated"]:
             raise ValueError("模拟/程序考试不得上报 token 花费（应为 0）")
         ensure_recruit_allowed(c, tokens_used)
-    c.execute("""UPDATE recruit_exams SET result=?,evidence=?,assessor_model_id=?,
-                 producer_model_id=?,tokens_used=? WHERE id=?""",
-              (result, evidence, assessor_model_id, producer_model_id or "",
-               tokens_used, exam_id))
+    # Another assessor may have committed while this request was checking eligibility.
+    updated = c.execute("""UPDATE recruit_exams SET result=?,evidence=?,assessor_model_id=?,
+                          producer_model_id=?,tokens_used=? WHERE id=? AND result='pending'""",
+                        (result, evidence, assessor_model_id, producer_model_id or "",
+                         tokens_used, exam_id))
+    if updated.rowcount != 1:
+        raise ValueError("该考试已出结果，不得重复记录")
     if result == "pass":
         c.execute("UPDATE recruit_pool SET status='exam_pending' WHERE dept="
                   "(SELECT dept FROM recruit_needs WHERE id=?) AND position="
@@ -835,29 +837,17 @@ def record_exam_result(c, exam_id, result, evidence, assessor_model_id,
                   (ex["need_id"], ex["need_id"], ex["candidate_model_id"]))
         c.execute("UPDATE recruit_needs SET status='exam' WHERE id=? AND status='screening'",
                   (ex["need_id"],))
-    _record_knowledge(c, ex["need_id"], "招聘考试：%s %s %s" % (
-        _need_post(c, ex["need_id"]), ex["candidate_model_id"],
-        "通过" if result == "pass" else "未通过"),
-        "考试任务：%s\n通过标准：%s\n结果：%s\n证据：%s\n考核人：%s%s" % (
-            ex["task_desc"], ex["pass_criteria"], result, evidence,
-            assessor_model_id, "（模拟/程序考试，0 token）" if ex["simulated"] else
-            "（实付考试，%d token，计入招聘预算）" % tokens_used))
+    _recruit_event(c, "招聘考试 #%d（需求 #%d）：%s" % (exam_id, ex["need_id"], result))
     return {"ok": True, "exam_id": exam_id, "result": result,
             "assessor_check": chk["reason"]}
 
 
-def _need_post(c, need_id):
-    r = c.execute("SELECT dept,position FROM recruit_needs WHERE id=?", (need_id,)).fetchone()
-    return ("%s %s" % (r["dept"], r["position"])) if r else ""
-
-
-def _record_knowledge(c, need_id, title, body):
-    """Exam/trial outcomes belong to the company: write them into the
-    existing knowledge table (shared, archive project 2) so the existing
-    knowledge endpoints can retrieve them."""
-    c.execute("INSERT INTO knowledge(project_id,title,body,scope) VALUES (2,?,?,'shared')",
-              (title, body))
-    c.execute("INSERT INTO events(project_id,body) VALUES (2,?)", ("招聘记录：" + title,))
+def _recruit_event(c, summary):
+    """Organization events have no business project (db.prune_orphan_events).
+    Evidence belongs in recruit_exams/trials/assessments, available through
+    /api/recruit/overview. Never copy it into shared project knowledge.
+    """
+    c.execute("INSERT INTO events(project_id,body) VALUES (NULL,?)", (summary,))
 
 
 def create_trial(c, need_id, candidate_model_id, task_id=None, note=""):
@@ -903,22 +893,19 @@ def record_trial_result(c, trial_id, result, evidence, assessor_model_id,
         raise ValueError("token 数不能为负")
     if tokens_used:
         ensure_recruit_allowed(c, tokens_used)
-    c.execute("""UPDATE recruit_trials SET result=?,evidence=?,assessor_model_id=?,
-                 producer_model_id=?,tokens_used=? WHERE id=?""",
-              (result, evidence, assessor_model_id, producer_model_id or "",
-               tokens_used, trial_id))
+    # Another assessor may have committed while this request was checking eligibility.
+    updated = c.execute("""UPDATE recruit_trials SET result=?,evidence=?,assessor_model_id=?,
+                          producer_model_id=?,tokens_used=? WHERE id=? AND result='pending'""",
+                        (result, evidence, assessor_model_id, producer_model_id or "",
+                         tokens_used, trial_id))
+    if updated.rowcount != 1:
+        raise ValueError("该试用已出结果，不得重复记录")
     if result == "pass":
         c.execute("UPDATE recruit_pool SET status='trial' WHERE dept="
                   "(SELECT dept FROM recruit_needs WHERE id=?) AND position="
                   "(SELECT position FROM recruit_needs WHERE id=?) AND model_id=?",
                   (tr["need_id"], tr["need_id"], tr["candidate_model_id"]))
-    _record_knowledge(c, tr["need_id"], "招聘试用：%s %s %s" % (
-        _need_post(c, tr["need_id"]), tr["candidate_model_id"],
-        "通过" if result == "pass" else "未通过"),
-        "试用任务：%s\n结果：%s\n证据：%s\n考核人：%s%s" % (
-            ("任务 #%d" % tr["task_id"]) if tr["task_id"] else "低风险试用任务（未关联系统任务）",
-            result, evidence, assessor_model_id,
-            "" if not tokens_used else "（%d token，计入招聘预算）" % tokens_used))
+    _recruit_event(c, "招聘试用 #%d（需求 #%d）：%s" % (trial_id, tr["need_id"], result))
     return {"ok": True, "trial_id": trial_id, "result": result,
             "assessor_check": chk["reason"]}
 
@@ -1047,8 +1034,8 @@ def assign_from_need(c, need_id, model_id, new_state):
               "AND model_id=?", (dept, position, model_id))
     if new_state == "primary":
         c.execute("UPDATE recruit_needs SET status='assigned' WHERE id=?", (need_id,))
-    c.execute("INSERT INTO events(project_id,body) VALUES (2,?)",
-              ("招聘任命：%s %s ← %s（%s，需求 #%d）" % (dept, position, model_id, new_state, need_id),))
+    _recruit_event(c, "招聘任命：%s %s ← %s（%s，需求 #%d）" % (
+        dept, position, model_id, new_state, need_id))
     return {"ok": True, "employee_no": employee_no, "demoted_to_backup": demoted}
 
 
@@ -1108,9 +1095,8 @@ def record_assessment(c, employee_id=None, model_id="", dept="", position="", ki
                      guidance or "", problem_solving or "", error_finding or "",
                      error_correction or "", verdict, detail or "", handover_json,
                      assessor_model_id or ""))
-    c.execute("INSERT INTO events(project_id,body) VALUES (2,?)",
-              ("考核：%s %s %s（%s）" % (emp["dept"], emp["position"],
-                                        ASSESS_KINDS[kind], ASSESS_VERDICTS[verdict]),))
+    _recruit_event(c, "考核：%s %s %s（%s）" % (
+        emp["dept"], emp["position"], ASSESS_KINDS[kind], ASSESS_VERDICTS[verdict]))
     return {"ok": True, "assessment_id": cur.lastrowid}
 
 

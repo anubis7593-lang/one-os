@@ -449,7 +449,7 @@ def dispatch_notice(user_body, template, est_lo, est_hi, cap, run_id):
         echo = echo[:120] + "…"
     if template == "自主执行":
         return ("收到：%s。\n已交给执行引擎（run #%d）：先规划，再由 Codex 动手，程序跑测试验收，"
-                "另一个模型独立复核，通过后交付。预算上限 %d Token（估计 %d–%d 万），到数即停，可续跑。"
+                "另一个模型独立复核，通过后交付。初始预算 %d Token（估计 %d–%d 万）；引擎仍按预算规则追加或暂停。"
                 "\n觉得不对随时回一句「停」。" % (echo, run_id, cap, est_lo, est_hi))
     return ("收到：%s。\n预算：估计 %d–%d 万 Token，硬上限 %d Token，到数即停"
             "（按以往整轮实测估算：建站跑单 10.7 万、13.2 万；实际以派单结算为准）。"
@@ -470,7 +470,7 @@ TERMINAL_RUN = tuple(_RUN_RESULTS)
 
 def check_deliveries(c):
     """把已完结的聊天派单的交付回帖写回同一对话。返回写了几条。
-    修订任务等待部署授权时先提示，部署结束后再发最终结果。"""
+    网站任务等待部署授权时先提示，部署结束后再发最终结果。"""
     from . import deploy
     from .db import rows
     jobs = rows(c, "SELECT * FROM chat_jobs WHERE status IN ('dispatched','awaiting_deploy') AND run_id IS NOT NULL")
@@ -486,7 +486,7 @@ def check_deliveries(c):
                                    (job["revision_deploy_run_id"],)).fetchone()
             if deployment and deployment["status"] == "awaiting_authorization":
                 if job["status"] == "dispatched":
-                    body = ("成品修改已通过验收。请在项目 #%d 的部署中心授权部署记录 #%d，授权后会更新原网址。"
+                    body = ("成品已通过验收。请在项目 #%d 的部署中心手动授权部署记录 #%d；部署成功后会回传网址。"
                             % (deployment["project_id"], deployment["id"]))
                     c.execute("INSERT INTO messages(project_id,role,body,sender) VALUES (?,?,?,?)",
                               (job["project_id"], "assistant", body, "中央总机"))
@@ -497,7 +497,7 @@ def check_deliveries(c):
                 continue
             if deployment and deployment["status"] == "success":
                 url = deploy.deployed_url(deployment["evidence_json"])
-            deployment_detail = "" if url else "原站点更新未通过部署流程，请查看部署记录 #%d。" % job["revision_deploy_run_id"]
+            deployment_detail = "" if url else "成品未上线，请查看部署记录 #%d。" % job["revision_deploy_run_id"]
             c.execute("UPDATE dispatch_runs SET deliver_url=?, error=? WHERE id=?", (url, deployment_detail, run["id"]))
             result = "成品已完成并上线：%s" % url if url else deployment_detail
             c.execute("UPDATE tasks SET result=? WHERE id=(SELECT MIN(id) FROM tasks WHERE project_id=?)",

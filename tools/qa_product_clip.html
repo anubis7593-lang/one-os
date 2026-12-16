@@ -1,0 +1,71 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>ONE OS 本地短片验收</title>
+<body><h1>ONE OS 本地短片验收</h1><button id="check">使用两张合成图生成短片</button><p id="result" role="status">未运行</p><video id="clip" controls muted playsinline width="240"></video>
+<script src="../src/static/product_clip.js"></script><script>
+const by=id=>document.getElementById(id);
+const ready=(v,event)=>new Promise((resolve,reject)=>{
+ const timer=setTimeout(()=>reject(Error(event+'超时')),5000);
+ v.addEventListener(event,()=>{clearTimeout(timer);resolve()},{once:true});
+ v.addEventListener('error',()=>{clearTimeout(timer);reject(Error('浏览器解码失败'))},{once:true});
+});
+function photo(w,h,c,name){const p=document.createElement('canvas');p.width=w;p.height=h;const g=p.getContext('2d');g.fillStyle=c;g.fillRect(0,0,w,h);g.fillStyle='white';g.fillRect(0,0,30,30);return new Promise(r=>p.toBlob(v=>r(new File([v],name,{type:'image/png'}))));}
+by('check').onclick=async()=>{
+ const msg=by('result'),v=by('clip');msg.textContent='正在使用真实浏览器编码';by('check').disabled=by('actual').disabled=by('bad').disabled=true;
+ try{
+  const files=await Promise.all([photo(170,90,'#d61935','red.png'),photo(90,170,'#117feb','blue.png')]);
+  const blob=await OneProductClip.generate(files,{seconds:10});
+  if(v.src)URL.revokeObjectURL(v.src);
+  const loaded=ready(v,'loadeddata');v.src=URL.createObjectURL(blob);await loaded;
+  await v.play();
+  const move=ready(v,'timeupdate');await move;
+  if(v.videoWidth!==720||v.videoHeight!==1280||v.currentTime<=0)throw Error('没有检测到竖屏播放');
+  v.pause();msg.textContent='通过：'+blob.type+'，'+v.videoWidth+'×'+v.videoHeight+'，'+blob.size+' 字节；实际已解码并播放';
+ }catch(e){msg.textContent='未通过：'+e.message}
+ finally{by('check').disabled=by('actual').disabled=by('bad').disabled=false;}
+};
+</script><section><h2>候选回读验证（合成图片、浏览器本地）</h2>
+<button id="actual">验证商品影像入口</button><button id="bad">验证损坏录制</button>
+<p id="report" role="status">未运行</p><div id="product"></div></section>
+<script>
+let cleanup;
+async function testUI(broken){
+ const report=by('report'),container=by('product'),R=window.MediaRecorder;
+ if(cleanup)cleanup();
+ by('actual').disabled=by('bad').disabled=by('check').disabled=true;
+ try{
+   if(broken)window.MediaRecorder=class extends EventTarget{
+     static isTypeSupported(){return true;}
+     constructor(){super();this.mimeType='video/mp4';this.state='inactive';}
+     start(){this.state='recording';}
+     stop(){
+       // Only inject corrupt recorder bytes. Keep the real browser decoder.
+       this.state='inactive';
+       const header=new Uint8Array([0,0,0,12,102,116,121,112,105,115,111,109]);
+       this.ondataavailable({data:new Blob([header,new Uint8Array(100000)],{type:'video/mp4'})});
+       this.onstop();
+     }
+   };
+   cleanup=OneProductClip.mount(container);
+   const input=container.querySelector('input'),select=container.querySelector('select');
+   const download=container.querySelector('a'),status=container.querySelector('p[role=status]'),v=container.querySelector('video');
+   const dt=new DataTransfer();
+   dt.items.add(await photo(240,360,'#10a0f0','sky.png'));
+   dt.items.add(await photo(310,230,'#d31312','red.png'));
+   input.files=dt.files;input.dispatchEvent(new Event('change'));
+   select.value='10';report.textContent='等待录制与解码…';
+   await container.querySelector('button').onclick();
+   if(broken){
+     if(!download.hidden||!v.hidden||!status.textContent.includes('无法解码'))throw Error('损坏文件没有被拒绝：'+status.textContent);
+     report.textContent='通过：100012 字节损坏样本被真实浏览器拒绝，预览与下载入口保持隐藏。';
+   }else{
+     if(download.hidden||v.hidden||!download.href||v.src!==download.href)throw Error('入口生成失败：'+status.textContent);
+     v.muted=true;
+     await v.play();await ready(v,'timeupdate');
+     if(v.videoWidth!==720||v.videoHeight!==1280||!(v.currentTime>0))throw Error('没有检测到竖屏播放');
+     v.pause();report.textContent='通过：实际商品影像控件已生成并播放 '+download.download+'，'+v.videoWidth+'×'+v.videoHeight+'，播放时刻：'+v.currentTime.toFixed(3)+' 秒。';
+   }
+ }catch(e){report.textContent='未通过：'+e.message;}
+ finally{window.MediaRecorder=R;by('actual').disabled=by('bad').disabled=by('check').disabled=false;}
+}
+by('bad').onclick=()=>testUI(true);by('actual').onclick=()=>testUI(false);
+</script>
+</body></html>

@@ -51,7 +51,7 @@ def test_dashboard_starts_with_the_single_column_home_layout():
 def test_dashboard_requests_render_and_refresh_independently():
     page = Page()
     page.feed((STATIC / "index.html").read_text())
-    script = STATIC.parent / page.scripts[0].split("?")[0]
+    script = STATIC.parent / next(s.split("?")[0] for s in page.scripts if s.split("?")[0].endswith("/app.js"))
     result = subprocess.run(
         ["node", "-e", FRONTEND, str(script), *page.ids],
         capture_output=True, text=True, timeout=10,
@@ -86,7 +86,7 @@ def test_dashboard_routes_return_their_data(monkeypatch, tmp_path):
                 return response.json()
 
             assert await get("chat") == {"project_id": None, "messages": []}
-            assert await get("detail") == {"project_id": None, "tasks": [], "events": []}
+            assert await get("detail") == {"project_id": None, "tasks": [], "task_rows": [], "events": []}
             assert await get("integration") == {"ai": "enabled", "n8n": "connected"}
             with db.db() as connection:
                 connection.executemany(
@@ -135,6 +135,23 @@ def test_dashboard_routes_return_their_data(monkeypatch, tmp_path):
             assert default_detail["project_id"] == 2
             assert [event["body"] for event in default_detail["events"]] == ["另一项目的事件"]
             assert await get("detail", project_id=999) == default_detail
+            assert default_detail["task_rows"] == []
+            assert [r["title"] for r in detail["task_rows"]] == ["执行中任务", "已完成任务"]
+            assert all(set(r) == {"id","title","dept","status","assignee","review_stage"}
+                       for r in detail["task_rows"])
+            with db.db() as connection:
+                connection.executemany(
+                    "INSERT INTO tasks(project_id,dept,title,result,status) VALUES(1,?,?,?,'pending')",
+                    [(department, f"task-{i}", "private task result") for i in range(53)],
+                )
+                connection.execute("INSERT INTO tasks(project_id,dept,title) VALUES (2,?,'other row')",(department,))
+            updated = await get("detail", project_id=1)
+            assert len(updated["tasks"]) == 55
+            assert len(updated["task_rows"]) == 50
+            assert updated["task_rows"][0]["title"] == "task-52"
+            assert all(row["title"] != "other row" for row in updated["task_rows"])
+            assert all("result" not in row for row in updated["task_rows"])
+            assert [row["title"] for row in (await get("detail",project_id=2))["task_rows"]] == ["other row"]
 
     asyncio.run(check())
 
@@ -181,19 +198,20 @@ const elements = new Map(ids.map(id => [id, new Element()]));
 const requests = [];
 const timers = new Map();
 let timerId = 0;
-const window = {scrollTo() {}};
+const listeners={};
+const window = {scrollTo() {},addEventListener(name,fn){listeners[name]=fn;}};
 const bodyClasses = new Set();
 const context = vm.createContext({
     window, URL,
     location: {href: 'https://example.test/'},
-    sessionStorage: {getItem: () => ''},
+    sessionStorage: {getItem: () => '', removeItem: () => {}},
     document: {
         body: {classList: {toggle(name, enabled) {
             if (enabled) bodyClasses.add(name);
             else bodyClasses.delete(name);
         }}},
         createElement: tag => new Element(tag),
-        getElementById: id => elements.get(id),
+        getElementById: id => elements.get(id)||[...elements.get('main').walk()].find(e=>e.id===id),
     },
     setTimeout(callback, delay) {
         timers.set(++timerId, {callback, delay});
@@ -229,7 +247,7 @@ function request(block) {
     return requests.splice(index, 1)[0];
 }
 function reply(item, data) { item.resolve({ok: true, json: async () => data}); }
-const pollTimers = () => [...timers].filter(([, timer]) => timer.delay === 30000);
+const pollTimers = () => [...timers].filter(([, timer]) => timer.delay === 10000);
 function tick() {
     const entries = pollTimers();
     assert.equal(entries.length, 1);
@@ -370,6 +388,160 @@ async function test() {
     assert.equal(pollTimers().length, 1);
     window.onpageshow({persisted: true});
     assert.equal(pollTimers().length, 1);
+    // Only use the newest batch; previous pending replies simulate slow requests.
+    requests.splice(0, requests.length - paths.length);
+    reply(request('stats'), {projects: 2, tasks_by_status:{blocked:1, archived:1, unfamiliar:1}, budget:{}});
+    reply(request('projects'), projects(project(2, '不再显示的项目')));
+    reply(request('chat'), chat(2, '不再显示的对话'));
+    reply(request('detail'), detail(2, '不再显示的时间线', 'blocked','archived','unfamiliar'));
+    reply(request('hero'), hero);
+    reply(request('integration'), {ai:'enabled', n8n:'connected'});
+    reply(request('emergency'), {emergency_stop:false});
+    await flush();
+    assert.ok(has('任务 3 个'));
+    for(const label of ['待人工','已归档','其他状态（unfamiliar）']){
+        assert.equal(find('right',label).parent.children[1].textContent,'1');
+        assert.equal(find('main',label).parent.children[2].textContent,'1');
+    }
+    assert.ok(has('不再显示的对话'));
+    assert.equal(elements.get('task-sync').dataset.state,'synced');
+    listeners.offline();
+    assert.equal(elements.get('task-sync').dataset.state,'stale');
+    listeners.online();
+    const reconnect=request('stats');
+    reply(reconnect,stats(2));
+    reply(request('projects'),projects(project(2,'不再显示的项目')));
+    reply(request('detail'),detail(2,'重连后的更新','running'));
+    await flush();
+    assert.equal(elements.get('task-sync').dataset.state,'synced');
+    assert.ok(find('right','重连后的更新'));
+    request('chat');request('hero');request('integration');request('emergency');
+    vm.runInContext("projectChatDraft(2).body='待发私有文字';projectChatDraft(1).body='另一个项目的草稿'", context);
+
+    tick();
+    const slowChat=request('chat');
+    let delayedJson;
+    request('detail').resolve({ok:true,status:200,json:()=>new Promise(resolve=>{delayedJson=resolve})});
+    request('stats').resolve({ok:false,status:503,json:async()=>({detail:'暂不可用'})});
+    await flush();
+    assert.ok(has('不再显示的对话'));
+    assert.equal(pollTimers().length,1);
+    request('projects').resolve({ok:false,status:401,json(){throw Error('401 response is not JSON')}});
+    await flush();
+    assert.ok(has('访问已锁定'));
+    assert.ok(!has('不再显示的对话'));
+    assert.ok(!find('right','不再显示的时间线'));
+    assert.ok(!find('projects','不再显示的项目'));
+    assert.equal(vm.runInContext('chatDrafts.size',context),0);
+    assert.equal(pollTimers().length,0);
+    reply(slowChat,chat(2,'迟到的对话'));
+    delayedJson(detail(2,'迟到的时间线','done'));
+    await flush();
+    assert.ok(!has('迟到的对话'));
+    assert.ok(!find('right','迟到的时间线'));
+    requests.length=0;
+    window.onpageshow({persisted:true});
+    assert.equal(requests.length,0);
+    assert.equal(pollTimers().length,0);
 }
 test().catch(error => { console.error(error); process.exitCode = 1; });
 """
+
+
+def test_project_refresh_preserves_history_and_applies_slow_responses():
+    page = Page()
+    page.feed((STATIC / "index.html").read_text())
+    harness = FRONTEND[:FRONTEND.rindex("test().catch")] + PROJECT_REFRESH
+    result = subprocess.run(
+        ["node", "-e", harness, str(STATIC / "app.js"), *page.ids],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+PROJECT_REFRESH = r"""
+async function checkProject() {
+    context.AbortController = AbortController;
+    vm.runInContext(fs.readFileSync(script, 'utf8'), context);
+    requests.length = 0;
+    const node = new Element('section');
+    node.id = 'task-live-list';
+    const history = new Element('details');
+    history.open = true;
+    node.append(history);
+    node.dataset.liveSnapshot = JSON.stringify([[{id: 41, status:'ready'}], []]);
+    node.textContent = 'ready';
+    root.replaceChildren(node);
+    vm.runInContext(`
+      stopDashboardRefresh();
+      view='任务调度'; selected=1; overview={projects:[{id:1}],templates:[]};
+      renderRight=()=>{}; renderProjectSidebar=()=>{};
+      taskList=()=>{const node=make('section',detail.tasks[0].status);node.id='task-live-list';return node};
+      scheduleProjectRefresh(); refreshProjectViews();
+    `, context);
+    const projectReply = status => ({project:{id:1},tasks:[{id:41,status}],history:[]});
+    const finish = (status) => {
+        const list = requests.findIndex(x=>x.path==='/api/dashboard/projects');
+        assert.notEqual(list,-1);
+        reply(requests.splice(list,1)[0], {projects:[{id:1}]});
+        const tasks = requests.findIndex(x=>x.path==='/api/projects/1');
+        assert.notEqual(tasks,-1);
+        reply(requests.splice(tasks,1)[0], projectReply(status));
+    };
+    // A slow reply stays authoritative even across multiple poll ticks.
+    tick(); tick();
+    assert.equal(requests.length,2,'overlapping polling requests');
+    finish('running');
+    await flush();
+    assert.equal(vm.runInContext('detail.tasks[0].status',context),'running');
+    assert.equal(history.open,true);
+    assert.equal(root.children[0],node);
+    assert.equal(elements.get('task-sync').dataset.state,'pending');
+    assert.equal(requests.length,2,'multiple ticks should queue one follow-up');
+    history.open = false;
+    finish('running');
+    await flush();
+    assert.equal(root.children[0].textContent,'running');
+    assert.equal(elements.get('task-sync').dataset.state,'synced');
+    assert.equal(requests.length,0);
+    // History-only changes must still repaint the task panel.
+    tick();
+    reply(requests.shift(),{projects:[{id:1}]});
+    reply(requests.shift(),{...projectReply('running'),history:[{task_id:41,action:'submit'}]});
+    const last = root.children[0];
+    await flush();
+    assert.notEqual(root.children[0],last);
+}
+checkProject().catch(error=>{console.error(error);process.exitCode=1});
+"""
+
+
+def test_project_budget_read_does_not_create_a_budget_row(tmp_path, monkeypatch):
+    from src import db, dispatch, main
+    monkeypatch.setattr(db, "DB", tmp_path / "budget-read.sqlite")
+    monkeypatch.setenv("ONE_TOKEN", "synthetic-budget-test")
+    db.init()
+    with db.db() as c:
+        pid = c.execute("INSERT INTO projects(name,goal) VALUES('synthetic budget','read-only')").lastrowid
+
+    async def check():
+        async def read(client):
+            path = f"/api/projects/{pid}/budget"
+            response = await client.get(path,headers={"X-One-Token":"synthetic-budget-test"})
+            assert response.status_code == 200
+            result=response.json()
+            assert result["project_id"] == pid and result["used"] == 0
+            return result
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                     base_url="http://testserver") as client:
+            assert (await read(client))["budget_total"] == dispatch.DEFAULT_PROJECT_BUDGET
+            assert (await read(client))["remaining"] == dispatch.DEFAULT_PROJECT_BUDGET
+            with db.db() as c:
+                assert not c.execute("SELECT 1 FROM project_budgets WHERE project_id=?",(pid,)).fetchone()
+                c.execute("INSERT INTO project_budgets(project_id,budget_total) VALUES(?,?)",(pid,12345))
+            assert (await read(client))["remaining"] == 12345
+            with db.db() as c:
+                assert c.execute("SELECT budget_total FROM project_budgets WHERE project_id=?",(pid,)).fetchone()[0] == 12345
+
+    asyncio.run(check())

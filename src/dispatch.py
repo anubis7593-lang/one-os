@@ -639,7 +639,7 @@ def resume_dispatch(c, run_id, instruction=None, budget_tokens=None,
 def poll_deploy(rid, timeout_s=600):
     """Wait for a deploy run to reach a terminal status. Returns
     (status, prod_url, detail). Terminal: success / failed /
-    awaiting_authorization (step 7, needs the user) / awaiting_verification."""
+    cancelled / awaiting_authorization (step 7, needs the user) / awaiting_verification."""
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         with db() as c:
@@ -647,6 +647,8 @@ def poll_deploy(rid, timeout_s=600):
         if not row:
             return "failed", "", "部署记录不存在"
         st = row["status"]
+        if st == "cancelled":
+            return "cancelled", "", "部署已取消"
         if st in ("success", "failed", "awaiting_authorization", "awaiting_verification"):
             try:
                 ev = json.loads(row["evidence_json"] or "{}")

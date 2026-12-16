@@ -57,7 +57,7 @@ def _plan(job, history):
         + json.dumps(summaries, ensure_ascii=False)
         + "\n结合这些记录理解当前需求。若用户要求修改其中一个已完成的独立项目成品，"
         'target 用 "new"，并在工作单 JSON 中加 "revision_of"，值为该成品的整数 run_id。'
-        "把所需修改及应保留的功能写入工作单。验收点只写工作区副本里的文件内容（上线由系统在复核后自动完成，不要写线上地址、生产路径或部署结果的要求）。若是全新任务、修改 ONE-OS 本身或无法确定成品，"
+        "把所需修改及应保留的功能写入工作单。验收点只写工作区副本里的文件内容（上线由系统在复核后检查授权并执行，不要写线上地址、生产路径或部署结果的要求）。若是全新任务、修改 ONE-OS 本身或无法确定成品，"
         "revision_of 用 null。"
     )
     try:
@@ -70,7 +70,7 @@ def _original_target(source, row):
     with db() as c:
         if row["revision_deploy_run_id"]:
             linked = c.execute(
-                "SELECT target_id FROM deploy_runs WHERE id=?",
+                "SELECT target_id FROM deploy_runs WHERE id=? AND status='success'",
                 (row["revision_deploy_run_id"],),
             ).fetchone()
             if linked:
@@ -122,6 +122,24 @@ def _prepare_revision(job, source):
     job.step("准备工作区", "run #%d 的成品工作区副本" % source.run_id)
 
 
+def _check_revision_handoff(job, target_id, deploy_id, approval):
+    """Retire only our newly created, unstarted row if stopped at commit."""
+    stopped = None
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            engine._require_active_delivery(c, job)
+        except engine.Stop as exc:
+            stopped = exc
+            c.execute("UPDATE deploy_runs SET status='cancelled', authorized_by='', "
+                      "finished=CURRENT_TIMESTAMP WHERE id=? AND target_id=? AND step_index=0 "
+                      "AND status=? AND authorized_by=?",
+                      (deploy_id, target_id, "running" if approval else "awaiting_authorization", approval))
+    if stopped is not None:
+        # Raising inside the transaction would roll back the cancellation.
+        raise stopped
+
+
 def _deploy_revision(job, revision):
     target_id = revision["target_id"]
     if not target_id:
@@ -148,6 +166,12 @@ def _deploy_revision(job, revision):
     try:
         with db() as c:
             c.execute("BEGIN IMMEDIATE")
+            # A stop can commit while this revision waits for the write lock.
+            engine._require_active_delivery(c, job)
+            if engine.is_test_project(c, job.pid):
+                asset = c.execute("INSERT INTO assets(project_id,name,content,size) VALUES (?,?,?,?)",
+                                  (job.pid, "engine-%d.zip" % job.run_id, package, len(package))).lastrowid
+                return "", "测试项目只交付资料 #%d，不更新原站" % asset
             target = c.execute("SELECT kind, project_id FROM deploy_targets WHERE id=?", (target_id,)).fetchone()
             if not target or target["kind"] != kind:
                 return "", "原部署目标不存在或与成品的部署类型不匹配"
@@ -164,19 +188,25 @@ def _deploy_revision(job, revision):
                 pid = target["project_id"]
                 asset = c.execute("INSERT INTO assets(project_id,name,content,size) VALUES (?,?,?,?)",
                                   (pid, "engine-%d.zip" % job.run_id, package, len(package))).lastrowid
-                approval = engine.DEPLOY_AUTH      # same standing authorization as a new site (not a per-project policy chat projects never have)
-                deploy_id, _ = deploy.insert_run(c, target_id, approval, source_asset_id=asset)
+                approval = deploy.dispatch_authorization(c, job.run_id, pid)
+                deploy_id, _ = deploy.insert_run(c, target_id, approval, source_asset_id=asset, hold=not approval)
                 c.execute("UPDATE chat_jobs SET revision_deploy_run_id=? WHERE run_id=?", (deploy_id, job.run_id))
+                c.execute("UPDATE dispatch_runs SET site_deploy_run_id=? WHERE id=?", (deploy_id, job.run_id))
         if not existing:
+            _check_revision_handoff(job, target_id, deploy_id, approval)
+            if not approval:
+                return "", "部署记录 #%d 等待手动授权，尚未启动预发布" % deploy_id
             deploy.execute_run(deploy_id, 0, approval)
         status, url, detail = job.d.poll_deploy(deploy_id, timeout_s=300)
+    except engine.Stop:
+        raise
     except Exception as exc:
         return "", "部署失败：%s" % exc
     job.step("部署", "%s %s %s" % (status, url, detail))
     if status == "success" and url:
         return url, ""
     if status == "awaiting_authorization":
-        return "", "部署记录 #%d 等待授权" % deploy_id
+        return "", "部署记录 #%d 等待手动授权" % deploy_id
     return "", "部署未成功（%s）：%s" % (status, detail)
 
 
@@ -190,7 +220,7 @@ def _deliver_revision(job, plan, revision, evidence):
     result = ("成品已完成并上线：%s" % url if url else
               "成品已完成（%s），未上线：%s" % (job.ws, detail))
     engine._set_task(job, "done", result)
-    job.step("交付", result, 0, "ok" if url else "error")
+    job.step("交付", result, 0, "ok" if url or "等待手动授权" in detail or detail.startswith("测试项目") else "error")
     engine._finish(job, "done", detail, url)
 
 
@@ -216,43 +246,33 @@ def _retry(job, stage, problems):
     job.save()
 
 
+def _revision_prompt(job, plan):
+    prompt = engine._work_prompt(plan).replace(
+        "你在一个新项目的空工作区里工作", "你在原成品工作区的副本中修改现有成品", 1)
+    try:
+        advice = lessons.advice_block(exclude_run=job.run_id)
+        if advice:
+            prompt += "\n" + advice + "\n"
+    except Exception:
+        pass
+    if job.state.get("pending_feedback"):
+        stat, _ = engine._diff(job.ws, job.state["baseline_commit"])
+        prompt += "\n\n第 %d 轮。当前改动：\n%s\n请修复：\n%s" % (
+            job.state["round"], stat[-3000:], "\n".join(job.state["pending_feedback"]))
+    return prompt
+
+
 def _run_revision(job, plan, revision):
     _prepare_revision(job, engine.Job(revision["run_id"]))
-    while True:
-        current_round = job.state.get("round", 0)
-        recheck = current_round and job.state.get("verified_round") == current_round
-        if not recheck:
-            if current_round >= engine.MAX_ROUNDS:
-                raise engine.EngineError("已做 %d 轮仍未通过：%s" % (
-                    current_round, "；".join(job.state.get("last_problems") or [])[:1500]))
-            job.state["round"] = current_round + 1
-            job.save()
-            prompt = engine._work_prompt(plan).replace(
-                "你在一个新项目的空工作区里工作", "你在原成品工作区的副本中修改现有成品", 1)
-            try:
-                advice = lessons.advice_block(exclude_run=job.run_id)
-                if advice:
-                    prompt += "\n" + advice + "\n"
-            except Exception:
-                pass
-            if job.state.get("pending_feedback"):
-                stat, _ = engine._diff(job.ws, job.state["baseline_commit"])
-                prompt += "\n\n第 %d 轮。当前改动：\n%s\n请修复：\n%s" % (
-                    job.state["round"], stat[-3000:], "\n".join(job.state["pending_feedback"]))
-            job.state["last_summary"] = engine.codex_round(job, prompt).get("text", "")
-        ok, problems, evidence = engine.verify(job, plan)
-        job.step("程序验收 第 %d 轮" % job.state["round"],
-                 "通过" if ok else "；".join(problems)[:1500], 0, "ok" if ok else "error")
-        if ok:
-            job.state["verified_round"] = job.state["round"]
-            job.save()
-            ok, problems = engine.review(job, plan, job.state["last_summary"], evidence)
-            if ok:
-                _deliver_revision(job, plan, revision, evidence)
-                return
-            _retry(job, "review", problems)
-        else:
-            _retry(job, "verify", problems)
+
+    def publish(job, plan, summary, evidence):
+        _deliver_revision(job, plan, revision, evidence)
+
+    def retry(job, stage, problems, cut_note):
+        _retry(job, stage, problems)
+
+    engine._run_rounds(job, plan, revision=True, build_prompt=_revision_prompt,
+                       retry=retry, publish=publish)
 
 
 def run(run_id):

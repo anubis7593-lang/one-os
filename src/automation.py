@@ -131,6 +131,8 @@ def gate_check(c, project_id, workflow_id, idempotency_key, task_id=None, estima
     old = c.execute(
         "SELECT * FROM n8n_runs WHERE idempotency_key=? AND idempotency_key<>''",
         (key,)).fetchone()
+    if old and (old["project_id"] != project_id or str(old["workflow_id"]) != str(workflow_id)):
+        raise ValueError("幂等键与项目或工作流不匹配")
     if old and old["status"] != "gate_denied":
         return {"decision": "duplicate", "run_no": old["run_no"],
                 "reason": "幂等键已存在（执行 %s，状态 %s），不重复执行" % (old["run_no"], old["status"]),

@@ -20,9 +20,10 @@ def _git_patch(root, edit):
     g("init", "-q"); g("add", "-A"); g("commit", "-qm", "b")
     edit(work)
     g("add", "-A")
-    patch = subprocess.run(["git", "diff", "--cached"], cwd=work, capture_output=True, text=True).stdout
+    # Preserve binary and CRLF fixture data in the real git patch.
+    patch = g("diff", "--cached", "--binary").stdout
     p = root.parent / "c.patch"
-    p.write_text(patch)
+    p.write_bytes(patch)
     return p
 
 
@@ -103,7 +104,7 @@ class _Health:
         code_ = code
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(code_); self.end_headers()
+                self.send_response(code_() if callable(code_) else code_); self.end_headers()
             def log_message(self, *a):
                 pass
         self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
@@ -113,17 +114,20 @@ class _Health:
 
 def _run_helper(live, tmp_path, monkeypatch, health_code, edit):
     h = _Health(health_code)
-    monkeypatch.setenv("ONE_OS_RESTART_CMD", "true")
-    monkeypatch.setenv("ONE_OS_HEALTH_URL", h.url)
-    rec = release.release(_git_patch(live, edit), tmp_path / "rel", launch=False)
-    assert rec["status"] == "staged"
-    # run the helper directly instead of via systemd-run
-    if health_code != 200:
-        # shorten the 30 s health wait for the test
-        s = (tmp_path / "rel" / "release.sh").read_text().replace("seq 1 30", "seq 1 2")
-        (tmp_path / "rel" / "release.sh").write_text(s)
-    subprocess.run(["/bin/bash", str(tmp_path / "rel" / "release.sh")], timeout=60)
-    h.srv.shutdown()
+    try:
+        monkeypatch.setenv("ONE_OS_RESTART_CMD", "true")
+        monkeypatch.setenv("ONE_OS_HEALTH_URL", h.url)
+        rec = release.release(_git_patch(live, edit), tmp_path / "rel", launch=False)
+        assert rec["status"] == "staged"
+        # run the helper directly instead of via systemd-run
+        if health_code != 200:
+            # shorten the 30 s health wait for the test
+            s = (tmp_path / "rel" / "release.sh").read_text().replace("seq 1 30", "seq 1 2")
+            (tmp_path / "rel" / "release.sh").write_text(s)
+        subprocess.run(["/bin/bash", str(tmp_path / "rel" / "release.sh")], timeout=60)
+    finally:
+        h.srv.shutdown()
+        h.srv.server_close()
     return json.loads((tmp_path / "rel" / "result.json").read_text())
 
 
@@ -144,9 +148,40 @@ def test_helper_rolls_back_when_unhealthy(live, tmp_path, monkeypatch):
         (w / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
         (w / "src" / "extra.py").write_text("Y = 2\n")
     res = _run_helper(live, tmp_path, monkeypatch, 500, edit)
-    assert res["status"] in ("rolled_back", "rollback_unhealthy")
+    assert res == {"status": "rollback_unhealthy"}
     assert (live / "src" / "calc.py").read_text() == before
     assert not (live / "src" / "extra.py").exists()
+
+
+def test_unhealthy_candidate_recovers_exact_version_before_reporting_healthy(live, tmp_path, monkeypatch):
+    """Use the installed bytes to answer health probes, not an always-200 stub."""
+    version = live / "src" / "version.txt"
+    obsolete = live / "src" / "legacy.dat"
+    addition = live / "src" / "new.dat"
+    version.write_bytes(b"v1\r\n")
+    obsolete.write_bytes(b"old\x00bytes\xff")
+    original = (version.read_bytes(), obsolete.read_bytes(), None)
+    candidate = (b"v2\n", None, b"new component")
+    probes = []
+
+    def edit(work):
+        (work / "src" / version.name).write_bytes(candidate[0])
+        (work / "src" / obsolete.name).unlink()
+        (work / "src" / addition.name).write_bytes(candidate[2])
+
+    def snapshot():
+        return tuple(p.read_bytes() if p.is_file() else None for p in (version, obsolete, addition))
+
+    def health():
+        observed = snapshot()
+        status = 200 if observed == original else 503
+        probes.append((observed, status))
+        return status
+
+    result = _run_helper(live, tmp_path, monkeypatch, health, edit)
+    assert probes == [(candidate, 503), (candidate, 503), (original, 200)]
+    assert result == {"status": "rolled_back", "health_after_rollback": 200}
+    assert snapshot() == original
 
 
 def test_operator_override_allows_protected_file_and_is_recorded(live, tmp_path, monkeypatch):

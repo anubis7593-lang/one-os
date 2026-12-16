@@ -77,6 +77,24 @@ def policy_allows(c, project_id, run_id=None):
         if scope == "run:%s" % run_id and run_id is not None:
             return True
     return False
+def dispatch_authorization(c, run_id, target_project_id=None):
+    """No implicit standing permission for generated sites."""
+    row = c.execute(
+        "SELECT d.project_id,d.auto_deploy,p.kind FROM dispatch_runs d "
+        "JOIN projects p ON p.id=d.project_id WHERE d.id=?", (run_id,),
+    ).fetchone()
+    if not row or row["kind"] != "formal" or row["auto_deploy"] != 1:
+        return ""
+    if not policy_allows(c, row["project_id"], run_id):
+        return ""
+    if target_project_id is not None and target_project_id != row["project_id"]:
+        # Updating another project's live site also requires that original
+        # project's configuration to explicitly allow automatic deployment.
+        if not policy_allows(c, target_project_id):
+            return ""
+    return "dispatch:%d" % run_id
+
+
 MAX_CONCURRENT_DEPLOYS = 2
 CPU_QUOTA = "50%"
 MEMORY_MAX = "512M"
@@ -1259,10 +1277,11 @@ def create_target(c, project_id, kind, name, source_asset_id):
     raise DeployError("端口分配冲突重试 10 次仍失败，请稍后重试")
 
 
-def insert_run(c, target_id, authorized_by="", *, source_asset_id=None):
+def insert_run(c, target_id, authorized_by="", *, source_asset_id=None, hold=False):
     """Insert a deploy_runs row. Returns (run_id, version). The caller
     must start the worker thread AFTER its transaction commits, or the
-    thread may read the row before it is visible."""
+    thread may read the row before it is visible. With hold=True,
+    leave the record at step zero for explicit operator approval."""
     row = c.execute("SELECT * FROM deploy_targets WHERE id=?", (target_id,)).fetchone()
     if not row:
         raise DeployError("部署目标不存在")
@@ -1270,10 +1289,13 @@ def insert_run(c, target_id, authorized_by="", *, source_asset_id=None):
         "SELECT 1 FROM assets WHERE id=? AND project_id=?", (source_asset_id, row["project_id"])
     ).fetchone():
         raise DeployError("部署源文件不存在")
+    if hold and authorized_by:
+        raise DeployError("待手动授权的部署不能同时带自动授权")
     version = time.strftime("%Y%m%d-%H%M%S")
+    status = "awaiting_authorization" if hold else "running"
     rid = c.execute("INSERT INTO deploy_runs(target_id,project_id,version,status,authorized_by,source_asset_id) "
                     "VALUES (?,?,?,?,?,?)",
-                    (target_id, row["project_id"], version, "running", authorized_by, source_asset_id)).lastrowid
+                    (target_id, row["project_id"], version, status, authorized_by, source_asset_id)).lastrowid
     return rid, version
 
 
@@ -1394,10 +1416,18 @@ def _execute(run_id, target, workdir, ctx, steps, evidence,
                 path, detail = backup_step(target, workdir)
                 evidence["backup_path"] = path
             elif step == "deploy":
-                if not authorized_by:
-                    with dbmod.db() as db:
+                # Staging may take long enough for permission to expire or
+                # be revoked. Re-check the dispatch immediately before publish.
+                with dbmod.db() as db:
+                    allowed = bool(authorized_by)
+                    if authorized_by.startswith("dispatch:"):
+                        raw_id = authorized_by.partition(":")[2]
+                        allowed = raw_id.isdecimal() and dispatch_authorization(db, int(raw_id), target["project_id"]) == authorized_by
+                    if not allowed:
+                        db.execute("UPDATE deploy_runs SET authorized_by='' WHERE id=?", (run_id,))
                         _save_run(db, run_id, status="awaiting_authorization",
                                   step_index=i, steps=steps, evidence=evidence)
+                if not allowed:
                     return
                 detail = deploy_step(ctx, target, workdir)
                 evidence["prod_url"] = ("http://127.0.0.1:%d/" % target["port"]

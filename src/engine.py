@@ -383,11 +383,24 @@ def _summary_line(output):
     return lines[-1].strip("= ") if lines else (output.strip().splitlines() or ["(无输出)"])[-1]
 
 
-def run_tests(ws, paths):
+def run_tests(ws, paths, *, cancel_check=None):
     """Run pytest in the workspace with a temp DB/budget (conftest) and the
-    workspace as ONE_OS_ROOT. Returns (rc, failed_ids, summary, output)."""
+    workspace as ONE_OS_ROOT. Returns (rc, failed_ids, summary, output).
+    Cancellation is a Stop, never a test failure or a cacheable result."""
+    cmd, env = _pytest_cmd(paths), _test_env(ws)
     try:
-        rc, out = _sh(_pytest_cmd(paths), ws, TEST_TIMEOUT_S, env=_test_env(ws))
+        if cancel_check is None:
+            rc, out = _sh(cmd, ws, TEST_TIMEOUT_S, env=env)
+        else:
+            # Reuse only the local process-group runner, not a Codex call.
+            # It kills and reaps pytest on cancellation, including its workers.
+            from .codex_client import _run_killable, CodexCancelled
+            try:
+                result = _run_killable(cmd, "", TEST_TIMEOUT_S, env, ws,
+                                       cancel_check=cancel_check, poll_s=0.2)
+            except CodexCancelled:
+                raise Stop("cancelled", "基线测试取消或急停，测试进程已终止") from None
+            rc, out = result.returncode, result.stdout + result.stderr
     except subprocess.TimeoutExpired:
         return 1, ["<timeout>"], "测试超时（%d 秒）" % TEST_TIMEOUT_S, ""
     return rc, _failed_ids(out), _summary_line(out), out
@@ -427,10 +440,16 @@ def prepare_workspace(job, p):
         # not blamed on the candidate. Cached per source tree hash.
         _, tree = _git(job.ws, "rev-parse", "HEAD^{tree}")
         cache = _deploy_root() / ".engine-cache" / ("baseline-%s.json" % tree.strip())
+        if job.cancel_requested():
+            raise Stop("cancelled", "基线测试前已取消或急停")
         if cache.is_file():
             base = json.loads(cache.read_text(encoding="utf-8"))
         else:
-            rc, failed, summary, _ = run_tests(job.ws, _self_test_paths(job.ws))
+            rc, failed, summary, _ = run_tests(job.ws, _self_test_paths(job.ws),
+                                              cancel_check=job.cancel_requested)
+            # Also catch a request racing pytest's last poll and exit.
+            if job.cancel_requested():
+                raise Stop("cancelled", "基线测试结束时已取消或急停")
             base = {"failed": failed, "summary": summary}
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
@@ -696,13 +715,32 @@ def review(job, p, summary, ev):
               json.dumps({"verdict": verdict, "problems": problems, "raw": text}, ensure_ascii=False, indent=1))
     job.step("独立复核 第 %d 轮" % job.state.get("round", 0),
              "%s（%s）；%s" % (verdict, model, "；".join(problems)[:1500]), total, "ok" if verdict == "pass" else "error")
+    # The reviewer may have been in flight when the user pressed stop.
+    # Recheck both new and revision deliveries without extending the budget.
+    with db() as c:
+        _require_active_delivery(c, job)
     return verdict == "pass", problems
 
 
 # ---------------------------------------------------------------- finish
 
+def _require_active_delivery(c, job):
+    """Read stop state on the caller's connection, inside its write lock if mutating."""
+    row = c.execute(
+        "SELECT status, (SELECT value FROM system_flags WHERE key='emergency_stop') "
+        "FROM dispatch_runs WHERE id=? AND project_id=?", (job.run_id, job.pid)
+    ).fetchone()
+    if not row or row[0] != "running":
+        raise Stop("cancelled", "派单已停止，不再交付")
+    if row[1] == "1":
+        raise Stop("cancelled", "紧急停止已启用")
+
+
 def _set_task(job, status, result):
     with db() as c:
+        if status == "done":
+            c.execute("BEGIN IMMEDIATE")
+            _require_active_delivery(c, job)
         c.execute("UPDATE tasks SET status=?, result=? WHERE id=?", (status, result[:4000], job.tid))
 
 
@@ -721,6 +759,11 @@ def _finish(job, status, error="", deliver_url=""):
         event(c, job.pid, "执行引擎结束：%s %s" % (status, error[:200]))
 
 
+def is_test_project(c, project_id):
+    row=c.execute("SELECT kind FROM projects WHERE id=?", (project_id,)).fetchone()
+    return bool(row and row["kind"]=="test")
+
+
 def deliver(job, p, summary, ev):
     stat, full = _diff(job.ws, job.state["baseline_commit"])
     patch = job.write("candidate.patch", full)
@@ -730,12 +773,18 @@ def deliver(job, p, summary, ev):
     job.write("report.md", report)
     if p["target"] == "self":
         result = "候选改动已通过程序验收与独立复核，等待发布：%s" % patch
-        try:
-            from . import autonomy
-            if autonomy.queue_release(job.run_id, patch, p.get("title", "")):
-                result += "（已进入发布队列：无进行中任务时由发布门自动发布）"
-        except Exception:
-            pass
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            _require_active_delivery(c, job)
+            if is_test_project(c, job.pid):
+                result = "测试项目只交付自改候选，不进入发布队列：%s" % patch
+            else:
+                from . import autonomy
+                try:
+                    if autonomy.queue_release(job.run_id, patch, p.get("title", "")):
+                        result += "（已进入自改发布队列：无进行中任务时由独立发布门处理）"
+                except Exception:
+                    result += "（未确认加入自改发布队列，请核对发布记录）"
         _set_task(job, "done", result)
         job.step("交付", result)
         _finish(job, "done", "", "")
@@ -746,13 +795,10 @@ def deliver(job, p, summary, ev):
         else:
             result = "成品已完成（%s），未上线：%s" % (job.ws, detail)
         _set_task(job, "done", result)
-        job.step("交付", result, 0, "ok" if url else "error")
+        job.step("交付", result, 0, "ok" if url or "等待手动授权" in detail or detail.startswith("测试项目") else "error")
         _finish(job, "done", "" if url else detail, url or "")
 
 
-# Standing owner authorization for engine deploys of sites it built (new or revised):
-# each site has its own port/service and cannot touch ONE-OS itself.
-DEPLOY_AUTH = "engine:owner-standing-authorization"
 DEPLOY_EXCLUDE = (".git", "__pycache__", ".venv", ".pytest_cache", ".deploys", "node_modules")
 
 
@@ -769,8 +815,8 @@ def _deployable(ws):
 def deploy_new(job, p):
     """Put a finished new project online through the deploy center
     (staging, health check, backup/rollback are the deploy pipeline's).
-    Standing owner authorization covers new-project deploys: each one is
-    its own site on its own port and cannot touch ONE-OS itself.
+    Without current dispatch authorization the artifact is saved but
+    no deploy worker starts (not even staging).
     Returns (public_url or '', detail)."""
     import io
     import zipfile
@@ -779,32 +825,181 @@ def deploy_new(job, p):
     if not kind:
         return "", why
     buf = io.BytesIO()
+    root = job.ws.resolve()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(job.ws.rglob("*")):
             rel = f.relative_to(job.ws)
-            if f.is_file() and not (set(rel.parts) & set(DEPLOY_EXCLUDE)) and rel.name not in (".gitignore", ".ignore"):
+            if set(rel.parts).intersection(DEPLOY_EXCLUDE) or rel.name in (".gitignore", ".ignore"):
+                continue
+            if f.is_file():
+                if not f.resolve().is_relative_to(root):
+                    return "", "交付文件指向工作区外：%s" % rel
                 zf.write(f, str(rel))
     raw = buf.getvalue()
     if len(raw) > 2 * 1024 * 1024:
         return "", "交付包 %d 字节超过 2 MiB 上限" % len(raw)
     try:
         with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            chat_row = c.execute("SELECT revision_deploy_run_id FROM chat_jobs WHERE run_id=?",
+                                 (job.run_id,)).fetchone()
+            dispatch_row = c.execute("SELECT site_deploy_run_id FROM dispatch_runs WHERE id=?", (job.run_id,)).fetchone()
+            prior = dispatch_row["site_deploy_run_id"] or (chat_row["revision_deploy_run_id"] if chat_row else None)
+            if prior:
+                existing = c.execute("SELECT status,evidence_json FROM deploy_runs WHERE id=?", (prior,)).fetchone()
+                if existing and existing["status"] == "awaiting_authorization":
+                    return "", "部署记录 #%d 等待手动授权" % prior
+                if existing and existing["status"] == "success":
+                    return deploy.deployed_url(existing["evidence_json"]), ""
+                if existing:
+                    return "", "查看现有部署记录 #%d（%s）" % (prior, existing["status"])
+            # ZIP creation can take time. Check again under the same write lock
+            # as the asset/target insert, not just before packing the workspace.
+            _require_active_delivery(c, job)
             aid = c.execute("INSERT INTO assets(project_id,name,content,size) VALUES (?,?,?,?)",
                             (job.pid, "engine-%d.zip" % job.run_id, raw, len(raw))).lastrowid
+            if is_test_project(c, job.pid):
+                return "", "测试项目只交付资料 #%d，不创建部署记录" % aid
             name = (p.get("title") or "project-%d" % job.pid)[:40]
-            tid, slug, port, _ = deploy.create_target(c, job.pid, kind, name, aid)
-            drid, version = deploy.insert_run(c, tid, DEPLOY_AUTH)
-        deploy.execute_run(drid, 0, DEPLOY_AUTH)
+            tid, _, _, _ = deploy.create_target(c, job.pid, kind, name, aid)
+            approval = deploy.dispatch_authorization(c, job.run_id)
+            drid, _ = deploy.insert_run(c, tid, approval, hold=not approval)
+            c.execute("UPDATE dispatch_runs SET site_deploy_run_id=? WHERE id=?", (drid, job.run_id))
+            if chat_row:
+                c.execute("UPDATE chat_jobs SET revision_deploy_run_id=? WHERE run_id=?", (drid, job.run_id))
+        # Once the row commits it can be seen by either deploy entry point.
+        # Stop must retire both unstarted auto and manual authorization records.
+        try:
+            with db() as c:
+                _require_active_delivery(c, job)
+        except Stop:
+            with db() as c:
+                c.execute("UPDATE deploy_runs SET status='cancelled',authorized_by='',finished=CURRENT_TIMESTAMP "
+                          "WHERE id=? AND project_id=? AND target_id=? AND status=? "
+                          "AND step_index=0 AND authorized_by=?",
+                          (drid,job.pid,tid,'running' if approval else 'awaiting_authorization',approval or ''))
+            raise
+        if not approval:
+            return "", "部署记录 #%d 等待手动授权，尚未启动预发布" % drid
+        deploy.execute_run(drid, 0, approval)
         st, url, detail = job.d.poll_deploy(drid, timeout_s=300)
+    except Stop:
+        raise
     except Exception as e:
         return "", "部署失败：%s" % e
     job.step("部署", "%s %s %s" % (st, url, detail))
     if st == "success" and url:
         return url, ""
+    if st == "awaiting_authorization":
+        return "", "部署记录 #%d 已通过预发布检查，等待手动授权" % drid
     return "", "部署未成功（%s）：%s" % (st, detail)
 
 
 # ---------------------------------------------------------------- main loop
+
+def _round_prompt(job, p):
+    rnd = job.state["round"]
+    feedback = job.state.get("pending_feedback")
+    prompt = _work_prompt(p)
+    try:
+        from . import lessons
+        adv = lessons.advice_block(exclude_run=job.run_id)
+        if adv:
+            prompt += "\n" + adv + "\n"
+    except Exception:
+        pass
+    if feedback:
+        # A fresh Codex session per round: the work so far is in the
+        # git workspace, so only the change list and the problems are
+        # needed. Resuming carried every earlier turn (context grew
+        # 12k -> 100k per request; one round cost 1.6M tokens).
+        stat, _ = _diff(job.ws, job.state["baseline_commit"])
+        prompt += ("\n\n这是第 %d 轮。工作区里已经有上一轮的改动（相对基线）：\n```\n%s\n```\n"
+                   "上一轮没有通过验收，问题如下，请在现有改动基础上修复：\n\n%s\n"
+                   % (rnd, stat.strip()[-3000:] or "（无改动）",
+                      "\n\n".join("%d. %s" % (i + 1, x) for i, x in enumerate(feedback))))
+    return prompt
+
+
+def _round_retry(job, stage, problems, cut_note):
+    feedback = list(problems) + ([cut_note] if cut_note else [])
+    try:
+        from . import lessons
+        sigs = lessons.record(job.run_id, stage, problems)
+        again = lessons.repeated(job.state.get("sigs"), sigs)
+        # Free-text review complaints about the same defect are worded
+        # differently every round (b4: 4 review fails, never matched).
+        # Two failed rounds in a row at the same stage count as a repeat.
+        if not again and job.state.get("last_fail_stage") == stage:
+            again = ["%s-twice" % stage]
+        job.state["last_fail_stage"] = stage
+        job.state["sigs"] = sorted(set(job.state.get("sigs") or []) | set(sigs))
+        if again:
+            # Same problem a second time: the method did not work.
+            # Change it instead of retrying the same way.
+            if job.state.get("tier", 1) < len(CODER_TIERS) - 1:
+                job.state["tier"] = job.state.get("tier", 1) + 1   # stronger model next round
+            else:
+                job.state["effort"] = "high"
+            feedback = list(feedback) + [
+                "注意：同一类问题（%s）已经第二次出现，说明上一轮的做法无效。"
+                "请先重新分析原因，换一种实现方法，不要重复上一轮的改法。" % "、".join(again)]
+            job.step("换方法", "重复的问题：%s；下一轮用 %s，并要求换做法" % (
+                "、".join(again), CODER_TIERS[min(job.state.get("tier", 1), len(CODER_TIERS) - 1)][0]))
+    except Exception as e:
+        job.step("经验记录失败", str(e)[:300], 0, "error")
+    job.state["verified_round"] = None
+    job.state["pending_feedback"] = feedback
+    job.state["last_problems"] = problems
+    job.save()
+
+
+def _run_rounds(job, p, *, revision, build_prompt, retry, publish):
+    """Run both project and revision checks through one checkpointed loop.
+
+    A verified checkpoint skips coding even at MAX_ROUNDS. New-site/self
+    resumes historically re-check without recording the same round again;
+    revisions re-save successful checks and record any new failure.
+    """
+    while True:
+        rnd = job.state.get("round", 0)
+        recheck = bool(rnd and job.state.get("verified_round") == rnd)
+        cut_note = None
+        if not recheck:
+            if rnd >= MAX_ROUNDS:
+                problems = "；".join(job.state.get("last_problems") or [])[:1500]
+                if revision:
+                    raise EngineError("已做 %d 轮仍未通过：%s" % (rnd, problems))
+                raise EngineError("已做 %d 轮仍未通过，最后的问题：%s" % (MAX_ROUNDS, problems))
+            rnd += 1
+            job.state["round"] = rnd
+            job.save()
+            out = codex_round(job, build_prompt(job, p))
+            job.state["last_summary"] = out.get("text", "")
+            if not revision and out.get("token_limit_hit"):
+                cut_note = ("上一轮因用量过大（%d token）被中止，工作区里是它做到的部分。下一轮请更聚焦：只读和改必要的文件，"
+                                "不要反复运行全量测试，只跑相关的测试文件。" % int((out.get("usage") or {}).get("total_tokens") or 0))
+        ok, problems, evidence = verify(job, p)
+        resumed_project = recheck and not revision
+        label = "程序验收（续跑复查）" if resumed_project else "程序验收 第 %d 轮" % rnd
+        job.step(label, "通过" if ok else "；".join(problems)[:1500], 0, "ok" if ok else "error")
+        stage = "verify"
+        if ok:
+            if not resumed_project:
+                job.state["verified_round"] = rnd
+                job.save()
+            stage = "review"
+            summary = job.state.get("last_summary", "") if resumed_project else job.state["last_summary"]
+            ok, problems = review(job, p, summary, evidence)
+            if ok:
+                publish(job, p, summary, evidence)
+                return
+        if resumed_project:
+            job.state.update(verified_round=None, pending_feedback=problems)
+            job.save()
+        else:
+            retry(job, stage, problems, cut_note)
+
 
 def run(run_id):
     job = Job(run_id)
@@ -812,95 +1007,8 @@ def run(run_id):
         _set_task(job, "running", "")
         p = plan(job)
         prepare_workspace(job, p)
-        feedback = job.state.get("pending_feedback")
-        if job.state.get("verified_round") and job.state.get("verified_round") == job.state.get("round"):
-            # Resumed after the program checks passed (e.g. stopped on budget
-            # before review): re-check (cheap, no model) and go to review
-            # instead of paying for another Codex round.
-            ok, problems, ev = verify(job, p)
-            job.step("程序验收（续跑复查）", "通过" if ok else "；".join(problems)[:1500], 0, "ok" if ok else "error")
-            if ok:
-                ok, problems = review(job, p, job.state.get("last_summary", ""), ev)
-                if ok:
-                    deliver(job, p, job.state.get("last_summary", ""), ev)
-                    return
-            feedback = problems
-            job.state["verified_round"] = None
-            job.state["pending_feedback"] = problems
-            job.save()
-        while True:
-            rnd = job.state.get("round", 0) + 1
-            if rnd > MAX_ROUNDS:
-                raise EngineError("已做 %d 轮仍未通过，最后的问题：%s" % (
-                    MAX_ROUNDS, "；".join(job.state.get("last_problems") or [])[:1500]))
-            job.state["round"] = rnd
-            job.save()
-            prompt = _work_prompt(p)
-            try:
-                from . import lessons
-                adv = lessons.advice_block(exclude_run=job.run_id)
-                if adv:
-                    prompt += "\n" + adv + "\n"
-            except Exception:
-                pass
-            if feedback:
-                # A fresh Codex session per round: the work so far is in the
-                # git workspace, so only the change list and the problems are
-                # needed. Resuming carried every earlier turn (context grew
-                # 12k -> 100k per request; one round cost 1.6M tokens).
-                stat, _ = _diff(job.ws, job.state["baseline_commit"])
-                prompt += ("\n\n这是第 %d 轮。工作区里已经有上一轮的改动（相对基线）：\n```\n%s\n```\n"
-                           "上一轮没有通过验收，问题如下，请在现有改动基础上修复：\n\n%s\n"
-                           % (rnd, stat.strip()[-3000:] or "（无改动）",
-                              "\n\n".join("%d. %s" % (i + 1, x) for i, x in enumerate(feedback))))
-            out = codex_round(job, prompt)
-            summary = out.get("text", "")
-            job.state["last_summary"] = summary
-            cut_note = None
-            if out.get("token_limit_hit"):
-                cut_note = ("上一轮因用量过大（%d token）被中止，工作区里是它做到的部分。下一轮请更聚焦：只读和改必要的文件，"
-                            "不要反复运行全量测试，只跑相关的测试文件。" % int((out.get("usage") or {}).get("total_tokens") or 0))
-            ok, problems, ev = verify(job, p)
-            job.step("程序验收 第 %d 轮" % rnd, "通过" if ok else "；".join(problems)[:1500],
-                     0, "ok" if ok else "error")
-            if ok:
-                job.state["verified_round"] = rnd
-                job.save()
-                ok, problems = review(job, p, summary, ev)
-            if ok:
-                deliver(job, p, summary, ev)
-                return
-            feedback = list(problems) + ([cut_note] if cut_note else [])
-            try:
-                from . import lessons
-                stage = "review" if job.state.get("verified_round") == rnd else "verify"
-                sigs = lessons.record(job.run_id, stage, problems)
-                again = lessons.repeated(job.state.get("sigs"), sigs)
-                # Free-text review complaints about the same defect are worded
-                # differently every round (b4: 4 review fails, never matched).
-                # Two failed rounds in a row at the same stage count as a repeat.
-                if not again and job.state.get("last_fail_stage") == stage:
-                    again = ["%s-twice" % stage]
-                job.state["last_fail_stage"] = stage
-                job.state["sigs"] = sorted(set(job.state.get("sigs") or []) | set(sigs))
-                if again:
-                    # Same problem a second time: the method did not work.
-                    # Change it instead of retrying the same way.
-                    if job.state.get("tier", 1) < len(CODER_TIERS) - 1:
-                        job.state["tier"] = job.state.get("tier", 1) + 1   # stronger model next round
-                    else:
-                        job.state["effort"] = "high"
-                    feedback = list(feedback) + [
-                        "注意：同一类问题（%s）已经第二次出现，说明上一轮的做法无效。"
-                        "请先重新分析原因，换一种实现方法，不要重复上一轮的改法。" % "、".join(again)]
-                    job.step("换方法", "重复的问题：%s；下一轮用 %s，并要求换做法" % (
-                        "、".join(again), CODER_TIERS[min(job.state.get("tier", 1), len(CODER_TIERS) - 1)][0]))
-            except Exception as e:
-                job.step("经验记录失败", str(e)[:300], 0, "error")
-            job.state["verified_round"] = None
-            job.state["pending_feedback"] = feedback
-            job.state["last_problems"] = problems
-            job.save()
+        _run_rounds(job, p, revision=False, build_prompt=_round_prompt,
+                    retry=_round_retry, publish=deliver)
     except Stop as s:
         job.step("停止", s.msg, 0, "error")
         _set_task(job, "ready" if s.status == "interrupted" else "blocked", s.msg)

@@ -77,3 +77,52 @@ def test_续跑失败只提示且不刷新列表():
     assert "catch(e){toast(e.message)}" in handler
     assert handler.index("await api(") < handler.index("await load()")
     assert handler.index("catch(e){toast(e.message)}") > handler.index("await api(")
+
+
+def test_resume_budget_requires_explicit_valid_integer_before_request():
+    import subprocess
+
+    handler = _resume_handler()
+    script = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const source = process.argv[1];
+async function scenario(status, used, old, input) {
+  const notes=[], requests=[];
+  let clicks, dialog, loads=0;
+  const r={id:72,status,used_tokens:used,budget_tokens:old};
+  const v=vm.createContext({
+    r, resumableDispatchStatuses:['stopped_budget','failed','interrupted'],
+    x:{append(cb){clicks=cb}},
+    button(_text,cb){return cb},
+    modal(_name,fields,submit){dialog={fields,submit}},
+    toast(t){notes.push(t)},
+    async api(path,body){requests.push([path,JSON.parse(JSON.stringify(body))])},
+    async load(){loads++},
+  });
+  vm.runInContext(source,v);
+  if(clicks)await clicks();
+  if(dialog&&input!==null){
+    try{await dialog.submit({budget_tokens:input})}catch(e){notes.push(e.message)}
+  }
+  return {notes,requests,loads,dialog:!!dialog};
+}
+(async()=>{
+  for(const n of [null,'','0','999','150000','150000.5','1e6','1x','9007199254740992']){
+     const o=await scenario('stopped_budget',150000,150000,n);
+     assert.equal(o.dialog,true);assert.equal(o.requests.length,0);
+  }
+  const ok=await scenario('stopped_budget',150000,150000,'150001');
+  assert.deepEqual(ok.requests,[['/dispatch/runs/72/resume',{budget_tokens:150001}]]);
+  assert.equal(ok.loads,0); // The real dialog reloads once on submit, not the handler.
+  for(const state of ['failed','interrupted']){
+    const o=await scenario(state,1000,5000,null);
+    assert.deepEqual(o.requests,[['/dispatch/runs/72/resume',{}]]);
+    assert.equal(o.loads,1);assert.equal(o.dialog,false);
+  }
+  assert.equal((await scenario('failed',5000,5000,null)).dialog,true);
+  assert.equal((await scenario('running',0,5000,null)).requests.length,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    run = subprocess.run(["node", "-e", script, handler], capture_output=True, text=True, timeout=10)
+    assert run.returncode == 0, run.stderr

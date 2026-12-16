@@ -1,1 +1,139 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ONE OS 壹号</title><link rel="stylesheet" href="static/style.css?v=9"></head><body class="home-b8"><header><div class="brand"><span>⬡</span> ONE OS <small>壹号</small></div><nav id="nav"></nav><button id="token">访问设置</button></header><div class="layout"><aside><section><h3>快捷操作</h3><button class="primary" id="new">＋ 新建项目</button><button id="upload">↑ 上传项目资料</button><button id="newknowledge">＋ 录入经验</button><button id="refresh">↻ 刷新数据</button></section><section><h3>项目列表 <span id="count"></span></h3><div id="projects"></div></section><section><h3>运行环境</h3><p>本地工作台 · 人工执行</p><p id="integration">正在读取接入状态</p></section></aside><main id="main"></main><aside id="right"></aside></div><dialog id="dialog"><form id="form"><h2 id="dialogtitle"></h2><div id="fields"></div><div class="actions"><button type="button" id="cancel">取消</button><button type="submit" class="primary">确认</button></div><p id="formerror" role="alert"></p></form></dialog><div id="toast" role="status"></div><script src="static/app.js?v=106" defer></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ONE OS 壹号 · 中央智能操作系统</title>
+  <link rel="stylesheet" href="static/style.css?v=16">
+</head>
+<body class="home-b8">
+  <svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-dashboard"><path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-workspace"><path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-projects"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-tasks"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-organization"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-knowledge"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-resources"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-console"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><circle cx="12" cy="12" r="3" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-ops"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-shield"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-code"><path stroke-linecap="round" stroke-linejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-layers"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3l9 4.5-9 4.5-9-4.5L12 3z" /><path stroke-linecap="round" stroke-linejoin="round" d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-target"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1.5" fill="currentColor" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-network"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="M12 7.5V12m0 0l-5.5 5m5.5-5l5.5 5" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-compass"><circle cx="12" cy="12" r="9" /><path stroke-linecap="round" stroke-linejoin="round" d="M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-alert"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" /></symbol>
+    <symbol viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="one-icon-rocket"><path stroke-linecap="round" stroke-linejoin="round" d="M15.59 14.37a6 6 0 01-5.84 7.38v-4.8m5.84-2.58a14.98 14.98 0 006.16-12.12A14.98 14.98 0 009.631 8.41m5.96 5.96a14.926 14.926 0 01-5.841 2.58m-.119-8.54a6 6 0 00-7.381 5.84h4.8m2.581-5.84a14.927 14.927 0 00-2.58 5.84m2.699 2.7c-.103.021-.207.041-.311.06a15.09 15.09 0 01-2.448-2.448 14.9 14.9 0 01.06-.312m-2.24 2.39a4.493 4.493 0 00-1.757 4.306 4.493 4.493 0 004.306-1.758M16.5 9a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0z" /></symbol>
+  </defs></svg>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+  <div id="app-shell" class="app-shell">
+    <!-- Unified Global Header -->
+    <header class="os-header">
+      <div class="os-header-left">
+        <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-controls="os-sidebar" aria-expanded="false" aria-label="展开或收起导航栏">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <button type="button" class="brand-lockup" id="brand-home-btn" aria-label="返回智能驾驶舱">
+          <span class="brand-ring" aria-hidden="true"></span>
+          <span class="brand-name">ONE OS <span class="brand-accent">壹号</span></span>
+        </button>
+        <span class="header-divider" aria-hidden="true"></span>
+        <span class="brand-subtitle">中央智能操作系统</span>
+      </div>
+
+      <div class="os-header-right">
+        <button type="button" class="global-search-trigger" id="open-search-btn" aria-label="打开全局搜索 (Ctrl+K)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/></svg>
+          <span class="search-placeholder">搜索模块、项目、当前任务…</span>
+          <kbd class="kbd-hint">Ctrl K</kbd>
+        </button>
+
+        <button type="button" class="icon-btn" id="open-notif-btn" aria-label="查看总机待办">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"/></svg>
+          <span class="notif-dot" id="pending-count" aria-hidden="true" hidden></span>
+        </button>
+
+        <button type="button" class="icon-btn" id="refresh" aria-label="刷新数据" title="刷新数据">
+          <svg class="icon" aria-hidden="true"><use href="#one-icon-ops"/></svg>
+        </button>
+        <button type="button" class="user-chip" id="token" aria-label="访问设置">
+          <span class="user-avatar" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#one-icon-shield"/></svg></span>
+          <span class="user-label">访问设置</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="os-body">
+
+      <aside class="os-sidebar" id="os-sidebar" aria-label="主功能导航">
+        <nav class="sidebar-nav" id="nav"></nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-core-card" id="sidebar-core-card">
+            <div class="core-cube" aria-hidden="true">
+              <svg viewBox="0 0 40 40" fill="none">
+                <path d="M20 4L34 12V28L20 36L6 28V12L20 4Z" stroke="#38bdf8" stroke-width="1.6" fill="rgba(0,212,255,0.12)"/>
+                <path d="M20 4V20M20 20L34 12M20 20L6 12M20 20V36" stroke="#38bdf8" stroke-width="1.2" opacity="0.75"/>
+                <circle cx="20" cy="20" r="3" fill="#00e5ff"/>
+              </svg>
+            </div>
+            <div class="core-card-title">ONE OS 壹号</div>
+            <div class="core-card-sub" id="integration">正在读取接入状态</div>
+            <p id="task-sync" role="status" class="task-sync" hidden></p>
+          </div>
+        </div>
+      </aside>
+      <div class="os-main">
+        <div class="layout">
+          <aside>
+            <section>
+              <h3>快捷操作</h3>
+              <button class="primary" id="new">＋ 新建项目</button>
+              <button id="upload">↑ 上传项目资料</button>
+              <button id="newknowledge">＋ 录入经验</button>
+            </section>
+            <section>
+              <h3>项目列表 <span id="count"></span></h3>
+              <div id="projects"></div>
+            </section>
+          </aside>
+          <main id="main" tabindex="-1">
+            <section id="startup-guide" class="startup-guide" aria-labelledby="startup-title">
+              <h1 id="startup-title">正在启动 ONE OS 壹号</h1>
+              <p class="muted">如果这个页面一直不变，界面脚本可能没有加载成功。请先重新加载页面。</p>
+              <a href="">重新加载页面</a>
+              <noscript><p>此浏览器未启用 JavaScript。请启用后重试。</p></noscript>
+            </section>
+          </main>
+          <aside id="right"></aside>
+        </div>
+      </div>
+    </div>
+  </div>
+  <dialog id="search-modal" aria-label="搜索模块、项目和当前任务">
+    <div class="panel-header">
+      <h2 class="panel-title">快速检索</h2>
+      <button id="close-search-btn" type="button" class="btn-ghost-xs">关闭</button>
+    </div>
+    <input type="search" id="global-search-input" aria-label="搜索" placeholder="模块、项目或当前项目最近任务…" autocomplete="off" />
+    <div id="global-search-results"></div>
+  </dialog>
+  <dialog id="dialog" aria-labelledby="dialogtitle">
+    <form id="form">
+      <h2 id="dialogtitle"></h2>
+      <div id="fields"></div>
+      <div class="actions">
+        <button type="button" id="cancel">取消</button>
+        <button type="submit" class="primary">确认</button>
+      </div>
+      <p id="formerror" role="alert"></p>
+    </form>
+  </dialog>
+  <div id="toast" role="status"></div>
+  <script src="static/product_clip.js?v=4" defer></script>
+  <script src="static/social_drafts_ui.js?v=5" defer></script>
+  <script src="static/product_mask_editor.js?v=2" defer></script>
+  <script src="static/app.js?v=130" defer></script>
+</body>
+</html>

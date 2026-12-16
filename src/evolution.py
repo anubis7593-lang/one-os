@@ -382,10 +382,30 @@ def _rule_terms(body):
     return terms
 
 
+def archive_knowledge(c):
+    """Read only active, shared archive titles; never infer an archive from an ID.
+
+    Upgrades: a confirmed legacy archive at #2 can be opted into via
+    ONE_ARCHIVE_PROJECT_ID=2. With no setting, the archive is not consulted.
+    No knowledge is migrated or made public by this reader.
+    """
+    configured = os.getenv("ONE_ARCHIVE_PROJECT_ID", "").strip()
+    if not configured:
+        return {"project_id": None, "status": "not_configured", "entries": []}
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", configured) or int(configured) > (1 << 63) - 1:
+        return {"project_id": None, "status": "invalid", "entries": []}
+    project_id = int(configured)
+    if not c.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+        return {"project_id": project_id, "status": "not_found", "entries": []}
+    entries = rows(c, "SELECT id,title FROM knowledge WHERE project_id=? AND scope='shared' "
+                      "AND (status IS NULL OR status='active') ORDER BY id", (project_id,))
+    return {"project_id": project_id, "status": "ready", "entries": entries}
+
+
 def run_audit(c):
     """E01: program scan of rules / posts / flow definitions.
-    Read-only. Returns {checks, findings, seed, summary} and stores
-    the run in evolution_audits."""
+    Does not change source records. Stores the run in evolution_audits
+    and returns {checks, findings, seed, summary}."""
     checks = []
     findings = []
 
@@ -397,16 +417,24 @@ def run_audit(c):
             findings.append({"id": cid, "name": name, "severity": severity,
                              "evidence": evidence, "suggestion": suggestion})
 
-    # -- seed input: the 17+ knowledge entries (3/4号 test problems)
-    # already in the archive project, and their resolved/unresolved split.
-    try:
-        seed_rows = rows(c, "SELECT id,title FROM knowledge WHERE project_id=2 ORDER BY id")
-    except Exception:
-        seed_rows = []
+    archive = archive_knowledge(c)
+    seed_rows = archive["entries"]
+    # Knowledge.status describes publication (active/retired), not whether
+    # the issue is resolved. Keep legacy title markers as hints only; do not
+    # infer a resolution when the markers are conflicting or absent.
+    counts = {"resolved": 0, "unresolved": 0, "needs_review": 0}
+    for row in seed_rows:
+        title = row["title"] or ""
+        resolved, unresolved = "已解决" in title, "未解决" in title
+        if resolved == unresolved:
+            counts["needs_review"] += 1
+        else:
+            counts["resolved" if resolved else "unresolved"] += 1
     seed = {
+        "archive_project_id": archive["project_id"],
+        "archive_status": archive["status"],
         "archive_entries": len(seed_rows),
-        "resolved": sum(1 for r in seed_rows if "已解决" in (r["title"] or "")),
-        "unresolved": sum(1 for r in seed_rows if "未解决" in (r["title"] or "")),
+        **counts,
         "titles": [r["title"] for r in seed_rows],
     }
 
@@ -548,8 +576,11 @@ def run_audit(c):
     summary = {"checks": len(checks), "passed": sum(1 for ch in checks if ch["pass"]),
                "findings": len(findings), "high": sev["high"], "medium": sev["medium"],
                "low": sev["low"], "info": sev["info"],
+               "seed_archive_project_id": seed["archive_project_id"],
+               "seed_archive_status": seed["archive_status"],
                "seed_archive_entries": seed["archive_entries"],
-               "seed_unresolved": seed["unresolved"]}
+               "seed_unresolved": seed["unresolved"],
+               "seed_needs_review": seed["needs_review"]}
     row = _store_audit(c, "E01", summary, findings)
     return {"engine": "E01", "name": ENGINES["E01"]["name"], "audit_id": row["id"],
             "created": row["created"], "summary": summary, "checks": checks,
@@ -1324,14 +1355,21 @@ def accept(c, project_id, task_id):
     reasons = []
     for ch in failed_checks:
         reasons.append("程序检查不通过：%s（%s）" % (ch["name"], ch["detail"]))
-    # -- conflict: the actual reviewer of the latest verdict must be
-    # eligible (not a participant, capable for the stage).
-    latest = c.execute("SELECT * FROM review_records WHERE task_id=? AND verdict IN ('pass','fail') "
-                       "ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
-    conflict_ok = None
-    if not latest:
-        reasons.append("无审核记录：尚未经过任何一轮审核，无法独立验收。")
-        conflict_ok = False
+    # Eligibility alone never proves that the reviewer actually approved.
+    # Only the decision after this submission counts; a later resubmission
+    # invalidates an earlier pass. Keep the director's recorded overturn
+    # distinct from the preceding rejection, just as review.apply_escalate does.
+    latest = c.execute("SELECT * FROM review_records WHERE task_id=? AND id>? "
+                       "ORDER BY id DESC LIMIT 1", (task_id, subs[0]["id"])).fetchone() if subs else None
+    conflict_ok = False
+    if not subs:
+        reasons.append("当前任务没有提交记录，无法独立验收。")
+    elif not latest:
+        reasons.append("当前提交尚无审核记录，不能沿用上次审核。")
+    elif latest["stage"] != "final" or latest["verdict"] not in ("pass", "director_overturn"):
+        reasons.append("当前提交尚未通过最终审核。")
+    elif task["status"] != "done" or task.get("user_confirm") == "pending":
+        reasons.append("任务尚未完成最终授权或仍需用户确认。")
     else:
         holder = c.execute("SELECT model_id FROM employees WHERE dept=? AND position=? "
                            "AND state='primary'", (task["dept"], latest["reviewer"])).fetchone()
@@ -1433,11 +1471,15 @@ def record_version(c, project_id, version, target_id, deploy_run_id, note="",
                     (deploy_run_id, project_id)).fetchone()
     if not run:
         raise ValueError("部署运行 #%d 不在项目 #%d" % (deploy_run_id, project_id))
+    if run["target_id"] != target_id:
+        raise ValueError("部署运行 #%d 不属于目标 #%d，不能记为版本" % (deploy_run_id, target_id))
     if run["status"] != "success":
         raise ValueError("部署运行 #%d 状态是 %s，未成功，不能记为版本" % (deploy_run_id, run["status"]))
     existing = c.execute("SELECT * FROM evolution_versions WHERE deploy_run_id=?",
                          (deploy_run_id,)).fetchone()
     if existing:
+        if existing["project_id"] != project_id or existing["target_id"] != target_id:
+            raise ValueError("已有版本记录与实际部署项目或目标不一致，请先核查")
         return dict(existing)
     manifest = manifest or {}
     if not isinstance(manifest, dict):

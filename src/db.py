@@ -98,6 +98,9 @@ CREATE TABLE IF NOT EXISTS post_profiles(post_no TEXT PRIMARY KEY REFERENCES pos
         _pjcols=[r[1] for r in c.execute('PRAGMA table_info(projects)')]
         if 'kind' not in _pjcols:
             c.execute("ALTER TABLE projects ADD COLUMN kind TEXT DEFAULT 'formal'")
+        if "site_deploy_run_id" not in [r[1] for r in c.execute("PRAGMA table_info(dispatch_runs)")]:
+            c.execute("ALTER TABLE dispatch_runs ADD COLUMN site_deploy_run_id INTEGER REFERENCES deploy_runs(id)")
+
         # employee identity columns (conflict detection): idempotent.
         # appointment_status（2026-12-02 seed 修复）：暂定任命 / 正式考核合格。
         # ALTER TABLE ADD COLUMN 的 DEFAULT 会自动填给已有行——现有 30 人从未

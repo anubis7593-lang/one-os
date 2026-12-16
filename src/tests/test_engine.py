@@ -287,7 +287,16 @@ def test_budget_extension_capped_and_respects_global_reserve(env, tmp_path):
     assert "不能再追加" in r["error"]
 
 
+def _authorize_dispatch_for_test(run_id):
+    with db.db() as c:
+        row=c.execute("SELECT project_id FROM dispatch_runs WHERE id=?", (run_id,)).fetchone()
+        c.execute("UPDATE dispatch_runs SET auto_deploy=1 WHERE id=?", (run_id,))
+        dispatch.grant_run_policy(c, row["project_id"], run_id)
+        return row["project_id"]
+
+
 def test_new_site_is_deployed_and_url_returned(env):
+    _authorize_dispatch_for_test(env["rid"])
     env["plan"]["target"] = "new"
     seen = {}
     def fake_exec(drid, resume, auth):
@@ -306,7 +315,7 @@ def test_new_site_is_deployed_and_url_returned(env):
         r = c.execute("SELECT status, deliver_url FROM dispatch_runs WHERE id=?", (env["rid"],)).fetchone()
         t = c.execute("SELECT kind FROM deploy_targets").fetchone()
     assert r["status"] == "done" and r["deliver_url"] == "https://example.test/p/"
-    assert t["kind"] == "static" and seen["auth"].startswith("engine:")
+    assert t["kind"] == "static" and seen["auth"] == "dispatch:%d" % env["rid"]
 
 
 def test_new_project_without_entry_is_delivered_as_files(env):
@@ -338,7 +347,8 @@ def chat(env):
     return send
 
 
-def test_chat_revises_the_previous_site_at_its_original_url(env, chat):
+@pytest.mark.parametrize('approved', [True, False])
+def test_chat_revises_the_previous_site_at_its_original_url(env, chat, approved):
     """先完成任务：做一个公司介绍网站并上线；随后用户说：把刚才网站的标题改成壹号科技 AI"""
     from html.parser import HTMLParser
     from urllib.parse import urlsplit
@@ -400,6 +410,7 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat):
     html = '<html><head><title>公司介绍</title><link href="site.css"></head><body>我们的团队</body></html>'
     css = "body { color: navy; }"
     first = chat(create)
+    original_project = _authorize_dispatch_for_test(first)
 
     def build(ws):
         (ws / "index.html").write_text(html, encoding="utf-8")
@@ -421,10 +432,17 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat):
 
     env["plan"].update(revision_of=first, goal="修改现有网页的标题")
     second = chat(change)
+    if approved:
+        _authorize_dispatch_for_test(second)
+    with db.db() as c:
+        c.execute("UPDATE deploy_policies SET scope='project' WHERE project_id=?", (original_project,))
     chat.run(second)
     second_run, _ = run_status(second)
-    assert second_run["status"] == "done" and second_run["deliver_url"] == original_url
-    assert title_at(original_url) == "壹号科技 AI"
+    assert second_run["status"] == "done"
+    assert second_run["deliver_url"] == (original_url if approved else "")
+    if not approved:
+        assert "等待手动授权" in second_run["error"]
+    assert title_at(original_url) == ("壹号科技 AI" if approved else "公司介绍")
     assert (previous.ws / "index.html").read_text(encoding="utf-8") == html
     revised = engine.Job(second)
     assert (revised.ws / "site.css").read_text(encoding="utf-8") == css
@@ -433,13 +451,17 @@ def test_chat_revises_the_previous_site_at_its_original_url(env, chat):
         targets = c.execute("SELECT id, target_path FROM deploy_targets").fetchall()
         deployments = c.execute("SELECT target_id, status, steps_json FROM deploy_runs ORDER BY id").fetchall()
     assert len(targets) == 1
-    assert [(d["target_id"], d["status"]) for d in deployments] == [(targets[0]["id"], "success")] * 2
+    expected_status = "success" if approved else "awaiting_authorization"
+    assert [(d["target_id"], d["status"]) for d in deployments] == [
+        (targets[0]["id"], "success"), (targets[0]["id"], expected_status),
+    ]
     with db.db() as c:   # the update of a live site uses the same standing authorization as a first deploy
         auth = [r["authorized_by"] for r in c.execute("SELECT authorized_by FROM deploy_runs ORDER BY id")]
-    assert auth == [engine.DEPLOY_AUTH, engine.DEPLOY_AUTH]
-    assert [step["step"] for step in json.loads(deployments[-1]["steps_json"])] == deploy.STEPS
+    assert auth == ["dispatch:%d" % first, "dispatch:%d" % second if approved else ""]
+    steps = deploy.STEPS if approved else []
+    assert [step["step"] for step in json.loads(deployments[-1]["steps_json"])] == steps
     original_html = (Path(targets[0]["target_path"]) / "prod" / "index.html").read_text(encoding="utf-8")
-    assert original_html == html.replace("公司介绍", "壹号科技 AI")
+    assert original_html == (html.replace("公司介绍", "壹号科技 AI") if approved else html)
     prompt = next(prompt for _, prompt in env["calls"]["ask"] if change in prompt)
     for value in (str(first), create, "成品已完成并上线", original_url):
         assert value in prompt
@@ -656,3 +678,49 @@ def test_follow_up_still_sees_an_older_live_site_after_other_tasks(env, chat):
 def test_prompts_keep_deploy_outcomes_out_of_acceptance_and_review():
     assert "不要写“线上地址已更新”" in engine.PLAN_PROMPT
     assert "不要因为“网站还没上线”" in engine.REVIEW_PROMPT
+
+
+def test_unchecked_new_site_waits_before_worker_and_reuses_hold(env, chat):
+    from src import chat_router, main
+    run=chat("做一个离线测试的公司页")
+    env['plan']['target']='new'
+    env['mp'].setattr(deploy,'free_port',lambda exclude=():18155)
+    env['mp'].setattr(deploy,'execute_run',lambda *args:pytest.fail("no staging or publish before approval"))
+    fake_codex(env,[lambda ws:(ws/'index.html').write_text("<title>synthetic</title>")])
+    chat.run(run)
+    with db.db() as c:
+        job=c.execute('SELECT * FROM chat_jobs WHERE run_id=?',(run,)).fetchone()
+        assert job['revision_deploy_run_id']
+        dr=c.execute('SELECT * FROM deploy_runs WHERE id=?',(job['revision_deploy_run_id'],)).fetchone()
+        assert (dr['step_index'],dr['status'],dr['authorized_by'])==(0,'awaiting_authorization','')
+        assert chat_router.check_deliveries(c)==1
+        assert chat_router.check_deliveries(c)==0
+        body=c.execute("SELECT body FROM messages WHERE project_id=? ORDER BY id DESC LIMIT 1",(job['project_id'],)).fetchone()[0]
+        assert '手动授权' in body
+    assert main.dispatch_run(run)['run']['site_status']=='awaiting_authorization'
+    assert engine.deploy_new(engine.Job(run),env['plan'])[0]==''
+    with db.db() as c:
+        assert c.execute('SELECT COUNT(*) FROM deploy_runs').fetchone()[0]==1
+        c.execute("UPDATE deploy_runs SET status='success',evidence_json=? WHERE id=?",
+                  (json.dumps({'prod_url':'http://127.0.0.1:18155/'}),dr['id']))
+    # The dispatch view itself can find the deployment before the chat loop runs.
+    assert main.dispatch_run(run)['run']['deliver_url']
+    assert main.dispatch_run(run)['run']['error']==''
+    with db.db() as c:
+        assert chat_router.check_deliveries(c)==1
+        assert chat_router.check_deliveries(c)==0
+        assert c.execute('SELECT status FROM chat_jobs WHERE run_id=?',(run,)).fetchone()[0]=='delivered'
+
+
+def test_test_project_delivers_site_as_file_without_deploy_target(env):
+    env['plan']['target']='new'
+    with db.db() as c:
+        c.execute("UPDATE projects SET kind='test' WHERE id=?",(env['pid'],))
+    _authorize_dispatch_for_test(env['rid'])
+    fake_codex(env,[lambda ws:(ws/'index.html').write_text("<title>synthetic</title>")])
+    env['mp'].setattr(deploy,'execute_run',lambda *args:pytest.fail("test project must not deploy"))
+    engine.run(env['rid'])
+    with db.db() as c:
+        assert c.execute('SELECT COUNT(*) FROM deploy_targets').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM deploy_runs').fetchone()[0]==0
+        assert c.execute("SELECT name FROM assets WHERE project_id=?",(env['pid'],)).fetchone()[0].endswith('.zip')

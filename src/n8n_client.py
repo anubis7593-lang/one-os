@@ -313,15 +313,15 @@ def gated_automation_workflow(name, base_url, project_id, trigger="webhook"):
 
 def e02_sync_workflow(base_url, project_id, interval_hours=6, name=None):
     """Route 09: E02 故障同步的 n8n 定时模板（只返回模板，不创建工作流）。
-    链路：每 6 小时定时触发 → 生成幂等键 → 调 ONE-OS 门禁 → 放行才执行
-    → POST /api/evolution/e02/sync-failures → 回写结果带证据；门禁拒绝/
-    重复时直接停止，不执行、不回写（门禁日志已在 ONE-OS 留痕）。
+    链路：定时触发（默认每 6 小时）→ 生成幂等键 → 调 ONE-OS 门禁 → 放行才执行
+    → POST /api/evolution/e02/sync-failures → 校验响应 → 回写结果带证据；
+    门禁 action 非 proceed 时直接停止，不回写（门禁日志已在 ONE-OS 留痕）。
     按他的自动化决定：调度走 n8n，不建原生调度器；门禁先行（规则 4）；
     模板里不含任何密钥；没有模型节点，AI 只走 ONE-OS 模型网关（规则 5）。
     project_id 写死进门禁请求体：一个工作流只属于一个项目。
     使用时经 POST /api/evolution/e02/schedule 登记进 n8n_templates
-    （verified=0），再用既有 POST /api/n8n/templates/{tid}/use 建
-    工作流并激活；不在本阶段创建真实 n8n 工作流。"""
+    （verified=0），返回可导入的工作流 JSON；由管理员为三个请求节点绑定
+    X-One-Token Header Auth 凭据和项目后单独验证，不创建或激活真实工作流。"""
     base = (base_url or "").rstrip("/")
     trig = {"parameters": {"rule": {"interval": [{"field": "hours", "hoursInterval": int(interval_hours)}]}},
             "id": _uid(), "name": "定时触发", "type": "n8n-nodes-base.scheduleTrigger",
@@ -350,37 +350,63 @@ def e02_sync_workflow(base_url, project_id, interval_hours=6, name=None):
         "options": {}},
         "id": _uid(), "name": "门禁放行？", "type": "n8n-nodes-base.if",
         "typeVersion": 2.2, "position": [720, 0]}
+    sync_body = ("={{ {project_id: %d, run_no: $('门禁').first().json.run_no, workflow_id: String($workflow.id)} }}"
+                 % int(project_id))
     sync_node = {"parameters": {"method": "POST",
                                 "url": base + "/api/evolution/e02/sync-failures",
-                                "sendBody": True, "specifyBody": "json", "jsonBody": "={}",
+                                "sendBody": True, "specifyBody": "json", "jsonBody": sync_body,
                                 "options": {"response": {"response": {"responseFormat": "json"}}}},
                  "id": _uid(), "name": "同步故障", "type": "n8n-nodes-base.httpRequest",
+                 "onError": "continueRegularOutput", "alwaysOutputData": True,
                  "typeVersion": 4.2, "position": [960, -80]}
-    complete_body = ("={\n  \"status\": \"success\",\n  \"evidence\": \"={{ 'E02 同步完成：新增 ' + $('同步故障').first().json.recorded + ' 条，已知 ' + $('同步故障').first().json.already_known + ' 条，停下 ' + $('同步故障').first().json.stopped.length + ' 条' }}\",\n"
-                     "  \"execution_id\": \"{{ $execution.id }}\"\n}")
+    # A 2xx alone is not evidence. Handle empty/invalid bodies and request
+    # failures in one place, without forwarding raw response or error text.
+    validate_js = """const items = $input.all();
+const r = items.length === 1 && items[0].json;
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const valid = r && typeof r === 'object' && !('error' in r)
+  && count(r.recorded) && count(r.already_known)
+  && Array.isArray(r.stopped) && r.stopped.length <= r.recorded + r.already_known
+  && r.stopped.every(s => s && count(s.ref_id) && s.ref_id > 0 &&
+    ((s.kind === 'dispatch_run' && s.reason === 'stopped_budget') ||
+     (s.kind === 'deploy_run' && s.reason === 'rollback_strike_limit')));
+const evidence = valid
+  ? 'E02 同步完成：新增 ' + r.recorded + ' 条，已知 ' + r.already_known
+    + ' 条，已有停止状态 ' + r.stopped.length + ' 条'
+  : 'E02 同步请求失败或返回结果不完整，未能确认同步。';
+return [{json: {status: valid ? 'success' : 'failed', evidence, execution_id: String($execution.id)}}];"""
+    validate_node = {"parameters": {"mode": "runOnceForAllItems", "jsCode": validate_js},
+                     "id": _uid(), "name": "校验同步结果", "type": "n8n-nodes-base.code",
+                     "typeVersion": 2, "position": [1200, -80]}
+    complete_body = "={{ $json }}"
     complete_node = {"parameters": {"method": "POST",
                                     "url": "=" + base + "/api/automation/runs/{{ $('门禁').first().json.run_no }}/complete",
                                     "sendBody": True, "specifyBody": "json", "jsonBody": complete_body,
                                     "options": {"response": {"response": {"responseFormat": "json"}}}},
                      "id": _uid(), "name": "回写结果", "type": "n8n-nodes-base.httpRequest",
-                     "typeVersion": 4.2, "position": [1200, -80]}
+                     "typeVersion": 4.2, "position": [1440, -80]}
+    for request in (gate_node, sync_node, complete_node):
+        request["parameters"].update(authentication="genericCredentialType",
+                                     genericAuthType="httpHeaderAuth")
+        request["notes"] = "请在 n8n 中绑定 ONE OS 的 X-One-Token Header Auth 凭据，不要把密钥写入模板。"
     stop_node = {"parameters": {"assignments": {"assignments": [
         {"id": _uid(), "name": "stopped", "type": "string",
          "value": "={{ '门禁未放行，已停止：' + $json.decision + '（' + ($json.reason || '') + '）' }}"}]},
         "options": {}},
         "id": _uid(), "name": "已停止", "type": "n8n-nodes-base.set",
         "typeVersion": 3.4, "position": [960, 120]}
-    nodes = [trig, key_node, gate_node, if_node, sync_node, complete_node, stop_node]
+    nodes = [trig, key_node, gate_node, if_node, sync_node, validate_node, complete_node, stop_node]
     connections = {
         "定时触发": {"main": [[{"node": "生成幂等键", "type": "main", "index": 0}]]},
         "生成幂等键": {"main": [[{"node": "门禁", "type": "main", "index": 0}]]},
         "门禁": {"main": [[{"node": "门禁放行？", "type": "main", "index": 0}]]},
         "门禁放行？": {"main": [[{"node": "同步故障", "type": "main", "index": 0}],
                               [{"node": "已停止", "type": "main", "index": 0}]]},
-        "同步故障": {"main": [[{"node": "回写结果", "type": "main", "index": 0}]]},
+        "同步故障": {"main": [[{"node": "校验同步结果", "type": "main", "index": 0}]]},
+        "校验同步结果": {"main": [[{"node": "回写结果", "type": "main", "index": 0}]]},
     }
     return {
-        "name": name or "E02 故障同步（每 6 小时）",
+        "name": name or "E02 故障同步（每 %d 小时）" % int(interval_hours),
         "nodes": nodes,
         "connections": connections,
         "settings": {"saveExecutionProgress": True, "saveManualExecutions": False,
